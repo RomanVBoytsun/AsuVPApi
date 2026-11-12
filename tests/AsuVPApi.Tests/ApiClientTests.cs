@@ -22,7 +22,7 @@ namespace AsuVPApi.Tests;
 // No local Keycloak, database or real secrets are required.
 public class ApiIntegrationTests
 {
-    private const string Issuer = "https://keycloak.test/realms/slpapp";
+    private const string Issuer = "https://keycloak.test/realms/asuvp";
     private const string Audience = "asu-upper-api";
     private static readonly SymmetricSecurityKey SigningKey = new(
         Encoding.UTF8.GetBytes("integration-tests-only-signing-key-0123456789abcdef"));
@@ -61,11 +61,13 @@ public class ApiIntegrationTests
 
     [Theory]
     [InlineData("/api/v1/hello", null, HttpStatusCode.Unauthorized)]
-    [InlineData("/api/v1/hello", "api_user", HttpStatusCode.OK)]
+    [InlineData("/api/v1/hello", "asu_telemetry_reader", HttpStatusCode.OK)]
+    [InlineData("/api/v1/hello", "api_user", HttpStatusCode.Forbidden)]
+    [InlineData("/api/v1/hello", "asu_telemetry_writer", HttpStatusCode.Forbidden)]
     [InlineData("/api/v1/hello", "asu_system_client", HttpStatusCode.Forbidden)]
     [InlineData("/api/v1/system-check", null, HttpStatusCode.Unauthorized)]
     [InlineData("/api/v1/system-check", "asu_system_client", HttpStatusCode.OK)]
-    [InlineData("/api/v1/system-check", "api_user", HttpStatusCode.Forbidden)]
+    [InlineData("/api/v1/system-check", "asu_telemetry_reader", HttpStatusCode.Forbidden)]
     [InlineData("/api/v1/telemetry", null, HttpStatusCode.Unauthorized)]
     [InlineData("/api/v1/telemetry", "asu_system_client", HttpStatusCode.Forbidden)]
     public async Task CurrentEndpoints_EnforceJwtRoles(string path, string? role, HttpStatusCode expected)
@@ -95,7 +97,7 @@ public class ApiIntegrationTests
     {
         using var factory = CreateFactory();
         using var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("api_user", failure));
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("asu_telemetry_reader", failure));
         using var response = await client.GetAsync("/api/v1/hello");
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }

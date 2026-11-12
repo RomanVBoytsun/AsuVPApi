@@ -5,7 +5,7 @@
 - В типизированном клиенте **автоматические повторы отключены для POST/PUT/PATCH/DELETE**; безопасные методы продолжают использовать resilience policy. Код, вызывающий `SendAsync`, должен сам управлять повторами и идемпотентностью.
 - Обработчик Bearer не переотправляет запрос автоматически при 401, даже если он содержит тело: сбрасывает кеш, возвращает 401. Последующий запрос получит новый токен.
 - `/api/v1/telemetry` принимает обязательный стабильный `Id` (UUID сообщения) от отправителя. **Новый** запрос -> HTTP 201; идентичный повтор -> HTTP 200; повтор с тем же `Id`, но другими данными -> HTTP 409. Гонка повторов защищена первичным ключом PostgreSQL. Идентификатор должен сохраняться между попытками передачи, включая рестарты отправителя.
-- Для POST телеметрии требуется роль Keycloak `asu_telemetry_writer`, для GET `/api/v1/system-check` — `asu_system_client`; чтение телеметрии продолжает требовать `api_user`.
+- Для POST телеметрии требуется роль Keycloak `asu_telemetry_writer`, для GET `/api/v1/system-check` — `asu_system_client`; чтение телеметрии продолжает требовать `asu_telemetry_reader`.
 - Удален небезопасный endpoint Password Grant `/api/v1/auth/login`. Вход операторов: напрямую в Keycloak через Authorization Code + PKCE.
 - HTTPS metadata обязательно вне `Development`. Swagger отображается только в `Development` при `Swagger:Enabled=true`.
 - Для локального Keycloak по HTTP явно установите `Keycloak:RequireHttpsMetadata=false` (переменная окружения `Keycloak__RequireHttpsMetadata=false`). По умолчанию требуется HTTPS; HTTPS сайта IIS настраивается независимо.

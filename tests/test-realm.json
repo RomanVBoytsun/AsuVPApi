@@ -1,15 +1,18 @@
 {
-  "realm": "asu-integration",
+  "realm": "asuvp",
   "enabled": true,
   "sslRequired": "external",
   "roles": {
     "realm": [
-      { "name": "asu.integration.call" }
+      { "name": "asu_telemetry_reader", "description": "Чтение телеметрии и проверка пользовательского доступа к API." },
+      { "name": "asu_telemetry_writer", "description": "Запись показаний телеметрии через API." },
+      { "name": "asu_system_client", "description": "Проверка доступа сервисного клиента к API." }
     ]
   },
   "clients": [
     {
       "clientId": "asu-lower-client",
+      "description": "Сервисный клиент нижнего уровня АСУ. Получает JWT по Client Credentials для межсистемного обмена с API. Доступ определяется ролями сервисного аккаунта.",
       "enabled": true,
       "publicClient": false,
       "serviceAccountsEnabled": true,
@@ -31,6 +34,7 @@
     },
     {
       "clientId": "asu-upper-api",
+      "description": "Клиент API верхнего уровня АСУ. Идентификатор asu-upper-api используется как ожидаемая аудитория JWT при проверке доступа к AsuVPApi.",
       "enabled": true,
       "bearerOnly": true
     }

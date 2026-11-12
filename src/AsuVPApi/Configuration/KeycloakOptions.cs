@@ -7,7 +7,7 @@ public sealed class KeycloakOptions
     /// <summary>Базовый URL Keycloak, например https://keycloak.contour.local</summary>
     public string BaseUrl { get; set; } = default!;
 
-    /// <summary>Realm, например asu-integration</summary>
+    /// <summary>Realm, например asuvp</summary>
     public string Realm { get; set; } = default!;
 
     /// <summary>Client ID вызывающей АСУ</summary>

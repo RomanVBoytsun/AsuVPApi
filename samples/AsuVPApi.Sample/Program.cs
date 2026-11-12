@@ -91,7 +91,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization(options =>
 {
-    options.AddPolicy("RequireUserAccess", policy => policy.RequireRole("api_user"));
+    options.AddPolicy("RequireUserAccess", policy => policy.RequireRole("asu_telemetry_reader"));
     options.AddPolicy("TelemetryWrite", policy => policy.RequireAuthenticatedUser().RequireRole("asu_telemetry_writer"));
     options.AddPolicy("SystemClient", policy => policy.RequireAuthenticatedUser().RequireRole("asu_system_client"));
 });
@@ -221,7 +221,7 @@ app.MapGet("/api/v1/telemetry", async (TelemetryDbContext db) =>
 })
 .WithName("GetTelemetry")
 .WithSummary("Получение последних 10 записей")
-.WithDescription("Возвращает массив из не более чем 10 записей, отсортированных по времени получения сервером (receivedAt) от новых к старым. Если записей нет, возвращает пустой массив. Параметры не требуются. Нужен JWT с ролью api_user.")
+.WithDescription("Возвращает массив из не более чем 10 записей, отсортированных по времени получения сервером (receivedAt) от новых к старым. Если записей нет, возвращает пустой массив. Параметры не требуются. Нужен JWT с ролью asu_telemetry_reader.")
 .WithTags("Телеметрия")
 .Produces<List<TelemetryRecord>>(StatusCodes.Status200OK)
 .ProducesProblem(StatusCodes.Status401Unauthorized)
@@ -231,7 +231,7 @@ app.MapGet("/api/v1/telemetry", async (TelemetryDbContext db) =>
 app.MapGet("/api/v1/hello", () => Results.Ok(new { Message = "Привет, пользователь !!!", Timestamp = DateTimeOffset.UtcNow }))
    .WithName("HelloUser")
    .WithSummary("Проверка пользовательского доступа")
-   .WithDescription("Возвращает приветствие и текущее время сервера в UTC. Параметры не требуются. Нужен JWT с ролью api_user: без действительного токена возвращает 401, без требуемой роли — 403.")
+   .WithDescription("Возвращает приветствие и текущее время сервера в UTC. Параметры не требуются. Нужен JWT с ролью asu_telemetry_reader: без действительного токена возвращает 401, без требуемой роли — 403.")
    .WithTags("Авторизация")
    .Produces(StatusCodes.Status200OK)
    .ProducesProblem(StatusCodes.Status401Unauthorized)

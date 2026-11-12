@@ -36,11 +36,13 @@ Swagger доступен по `/swagger` только при `ASPNETCORE_ENVIRON
 |---|---|---|
 | `GET /health/live` | Проверка запуска | Не требуется |
 | `GET /health/ready` | Проверка PostgreSQL и Keycloak | Не требуется |
-| `GET /api/v1/hello` | Проверка пользовательского доступа | `api_user` |
+| `GET /api/v1/hello` | Проверка пользовательского доступа | `asu_telemetry_reader` |
 | `GET /api/v1/system-check` | Проверка сервисного доступа | `asu_system_client` |
-| `GET /api/v1/telemetry` | Последние 10 записей | `api_user` |
+| `GET /api/v1/telemetry` | Последние 10 записей | `asu_telemetry_reader` |
 | `POST /api/v1/telemetry` | Идемпотентная запись показания | `asu_telemetry_writer` |
 
 JWT должен иметь аудиторию `asu-upper-api` (либо значение `Keycloak:Audience` из конфигурации). В Swagger вставляйте готовый `access_token` через Authorize без префикса Bearer.
+
+Локальный realm — `asuvp`. Адрес выдачи токенов: `http://localhost:8080/realms/asuvp/protocol/openid-connect/token`.
 
 `tests/test-realm.json` — пример тестового realm со статическим тестовым секретом, не конфигурация работающего IIS. Не импортируйте его поверх настроенного realm.
