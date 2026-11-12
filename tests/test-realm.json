@@ -1,0 +1,38 @@
+{
+  "realm": "asu-integration",
+  "enabled": true,
+  "sslRequired": "external",
+  "roles": {
+    "realm": [
+      { "name": "asu.integration.call" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "asu-lower-client",
+      "enabled": true,
+      "publicClient": false,
+      "serviceAccountsEnabled": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "secret": "test-secret",
+      "defaultClientScopes": ["openid"],
+      "protocolMappers": [
+        {
+          "name": "audience-mapper",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "asu-upper-api",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "asu-upper-api",
+      "enabled": true,
+      "bearerOnly": true
+    }
+  ]
+}

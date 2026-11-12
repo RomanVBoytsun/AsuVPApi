@@ -1,0 +1,17 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+TestResults/
+artifacts/
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.key
+**/appsettings.Development.json
+**/appsettings.Local.json
+**/appsettings.Production.json
+**/Properties/PublishProfiles/*.pubxml.user
