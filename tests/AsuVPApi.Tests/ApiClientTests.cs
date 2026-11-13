@@ -1,3 +1,4 @@
+using AsuVPApi.Sample.Contracts;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
@@ -102,6 +103,43 @@ public class ApiIntegrationTests
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("/api/v1/contracts?type=client")]
+    [InlineData("/api/v1/contracts?type=partner")]
+    [InlineData("/api/v1/access/me")]
+    [InlineData("/api/v1/admin/access/")]
+    public async Task ContractEndpointsRequireJwt(string path)
+    {
+        using var factory = CreateFactory(); using var client = factory.CreateClient();
+        using var response = await client.GetAsync(path);
+        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task ContractPermissionsUseVerifiedJwtSubjectIncludingMappedClaims()
+    {
+        var store = new MemoryAccessStore([new("test-client", "Пользователь", "test")], ["administrator"]);
+        var rules = MemoryAccessStore.Empty(); rules["contracts.client"] = new(true, false, false);
+        store.Save("test-client", 0, rules);
+        using var factory = CreateFactory().WithWebHostBuilder(builder => builder.ConfigureServices(services => {
+            services.AddSingleton(store); services.AddSingleton<IContractStore, JwtTestContracts>();
+        }));
+        using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("asu_telemetry_reader"));
+        using var allowed = await client.GetAsync("/api/v1/contracts?type=client");
+        Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
+        Assert.True(allowed.Headers.CacheControl?.NoStore);
+        using var denied = await client.GetAsync("/api/v1/contracts?type=partner");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        using var admin = await client.GetAsync("/api/v1/admin/access/");
+        Assert.Equal(HttpStatusCode.Forbidden, admin.StatusCode);
+    }
+
+    private sealed class JwtTestContracts : IContractStore
+    {
+        public Task<List<ContractRow>> ReadAsync(string type, CancellationToken cancellationToken) =>
+            Task.FromResult(new List<ContractRow>());
+    }
     private static WebApplicationFactory<Program> CreateFactory(bool databaseHealthy = true, bool keycloakHealthy = true)
         => new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {

@@ -1,3 +1,4 @@
+using AsuVPApi.Sample.Contracts;
 using AsuVPApi.Configuration;
 using AsuVPApi.Extensions;
 using AsuVPApi.Http;
@@ -21,6 +22,11 @@ using System.Text.Unicode;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false).AddEnvironmentVariables();
+builder.Services.AddScoped<IContractStore, SqlContractStore>();
+builder.Services.AddSingleton(_ => new MemoryAccessStore(
+    builder.Configuration.GetSection("AccessControl:Users").Get<AccessUser[]>() ?? [],
+    builder.Configuration.GetSection("AccessControl:AdministratorUserIds").Get<string[]>() ?? []));
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -46,6 +52,7 @@ builder.Services.AddDbContext<TelemetryDbContext>(options =>
 builder.Services.AddHttpClient();
 builder.Services.AddHealthChecks()
     .AddCheck<KeycloakHealthCheck>("Keycloak_Availability")
+    .AddCheck<SlpHealthCheck>("SLP_DB")
     .AddDbContextCheck<TelemetryDbContext>("Postgres_DB");
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -56,14 +63,14 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
         // HTTPS is the default; local installations can explicitly allow HTTP metadata.
         options.RequireHttpsMetadata = builder.Configuration.GetValue<bool?>("Keycloak:RequireHttpsMetadata")
             ?? !builder.Environment.IsDevelopment();
-        
+
         options.Events = new JwtBearerEvents
         {
             OnTokenValidated = context =>
             {
                 var claimsIdentity = context.Principal?.Identity as ClaimsIdentity;
                 var realmAccess = context.Principal?.FindFirst("realm_access")?.Value;
-                
+
                 if (claimsIdentity != null && realmAccess != null)
                 {
                     try
@@ -91,6 +98,8 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
 
 builder.Services.AddAuthorization(options =>
 {
+    options.AddPolicy("AccessAdministration", policy => policy.RequireAuthenticatedUser().RequireAssertion(context =>
+        context.Resource is HttpContext http && http.RequestServices.GetRequiredService<MemoryAccessStore>().IsAdministrator(context.User)));
     options.AddPolicy("RequireUserAccess", policy => policy.RequireRole("asu_telemetry_reader"));
     options.AddPolicy("TelemetryWrite", policy => policy.RequireAuthenticatedUser().RequireRole("asu_telemetry_writer"));
     options.AddPolicy("SystemClient", policy => policy.RequireAuthenticatedUser().RequireRole("asu_system_client"));
@@ -136,8 +145,15 @@ if (app.Configuration.GetValue<bool>("Swagger:Enabled") && app.Environment.IsDev
     app.UseSwaggerUI(c => { c.SwaggerEndpoint("/swagger/v1/swagger.json", "АСУ ВП API v1"); c.RoutePrefix = "swagger"; });
 }
 
+app.Use(async (context, next) => {
+    if (context.Request.Path.StartsWithSegments("/api/v1/contracts") || context.Request.Path.StartsWithSegments("/api/v1/access") || context.Request.Path.StartsWithSegments("/api/v1/admin"))
+        context.Response.Headers.CacheControl = "no-store";
+    await next();
+});
 app.UseAuthentication();
 app.UseAuthorization();
+app.MapAccessEndpoints();
+app.MapContractEndpoints();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }))
    .WithName("LivenessCheck")
@@ -159,7 +175,7 @@ app.MapGet("/health/ready", async (HealthCheckService healthChecks, HttpContext 
    })
    .WithName("HealthCheck")
    .WithSummary("Глубокая проверка работоспособности (Health Check)")
-   .WithDescription("Проверяет подключение к PostgreSQL и доступность конфигурации Keycloak. Возвращает JSON с общим состоянием status и состояниями зависимостей checks. При отказе зависимости возвращает 503. JWT не требуется. Тексты исключений и параметры подключения в ответ не включаются.")
+   .WithDescription("Проверяет подключение к PostgreSQL, чтение таблиц SLP и доступность конфигурации Keycloak. Возвращает JSON с общим состоянием status и состояниями зависимостей checks. При отказе зависимости возвращает 503. JWT не требуется. Тексты исключений и параметры подключения в ответ не включаются.")
    .WithTags("Состояние системы")
    .Produces(StatusCodes.Status200OK)
    .Produces(StatusCodes.Status503ServiceUnavailable);
@@ -264,7 +280,7 @@ public partial class Program
 /// </summary>
 public record LoginRequest(
     /// <summary>Логин пользователя (например, test_user)</summary>
-    string Username, 
+    string Username,
     /// <summary>Пароль пользователя</summary>
     string Password
 );
