@@ -1,6 +1,6 @@
 # AsuVPApi
 
-API обмена телеметрией на ASP.NET Core 8 с PostgreSQL и авторизацией Keycloak, а также типизированная клиентская библиотека для межсистемного обмена.
+API получения договоров SLP и обмена телеметрией на ASP.NET Core 8 с SQL Server, PostgreSQL и авторизацией Keycloak, а также типизированная клиентская библиотека для межсистемного обмена.
 
 ## Структура
 
@@ -46,3 +46,36 @@ JWT должен иметь аудиторию `asu-upper-api` (либо зна�
 Локальный realm — `asuvp`. Адрес выдачи токенов: `http://localhost:8080/realms/asuvp/protocol/openid-connect/token`.
 
 `tests/test-realm.json` — пример тестового realm со статическим тестовым секретом, не конфигурация работающего IIS. Не импортируйте его поверх настроенного realm.
+
+## Договоры SLP и прикладные права
+
+| Метод | Назначение | Доступ |
+|---|---|---|
+| `GET /api/v1/contracts?type=client` | Организации перевозок (`AGREEMENT-TEO`) | JWT + `contracts.client.view` |
+| `GET /api/v1/contracts?type=partner` | С экспедиторами (`AGREEMENT-CARRIER`) | JWT + `contracts.partner.view` |
+| `GET /api/v1/access/me` | Прикладные права текущего пользователя | JWT с subject |
+| `GET /api/v1/admin/access/` | Матрица прав и настроенные пользователи | Настроенный администратор |
+| `POST /api/v1/admin/access/{userId}` | Сохранение прав с проверкой версии | Настроенный администратор |
+
+`GET contracts` возвращает массив с прежними полями карточки, включая `dateBeg`, `dateEnd`, `dateStop`.
+Недопустимый тип — 400; отсутствующий/неверный JWT — 401; недостаточно прав — 403;
+недоступная SLP — 503. В ответ не включаются SQL-ошибки и параметры подключения.
+API проверяет права самостоятельно, в том числе при прямом вызове без ASUVPApp.
+Все ответы договоров и прав имеют `Cache-Control: no-store`.
+
+Подключение SQL Server: `ConnectionStrings:SLP` через переменные окружения или
+исключённый из Git и публикации `samples/AsuVPApi.Sample/appsettings.Local.json`.
+Для локального IIS: `Server=(local);Database=SLP;Integrated Security=True;Encrypt=True;TrustServerCertificate=True;Application Name=AsuVPApi`.
+Для промышленного сервера настройте доверенный SQL-сертификат и `TrustServerCertificate=False`.
+Учётной записи пула API нужны только SELECT на пять таблиц:
+`dbo.Document`, `dbo.Agreement`, `dbo.Template`, `NSI.Reference`, `dbo.Company`.
+`/health/ready` включает `SLP_DB` и проверяет подключение и права чтения этих таблиц.
+
+`AccessControl:Users` (Id/Name/Username) и `AccessControl:AdministratorUserIds` перенесены из ASUVPApp
+в конфигурацию API. Администраторы сопоставляются по проверенному JWT subject.
+Назначения пока хранятся в памяти API и сбрасываются при его перезапуске.
+POST прав принимает `{ "version": 0, "permissions": { ... } }`; состав ресурсов должен быть полным.
+ASUVPApp проверяет CSRF перед передачей POST в API; API использует только Bearer-аутентификацию.
+
+Финансовые показатели карточек остаются временными значениями интерфейса, API их не рассчитывает.
+Для SQL-интеграционных тестов задайте `SLP_TEST_CONNECTION` перед `dotnet test`.
