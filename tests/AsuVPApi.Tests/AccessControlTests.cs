@@ -1,3 +1,4 @@
+using AsuVPApi.Sample.Counterparties;
 using System.Net;
 using System.Net.Http.Json;
 using System.Security.Claims;
@@ -34,6 +35,31 @@ public class AccessControlTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/contracts?type=other")).StatusCode);
     }
 
+    [Fact]
+    public async Task CounterpartiesRequireTheirOwnViewPermission()
+    {
+        using var factory = new Factory(); using var anonymous = factory.Client(null);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/v1/counterparties")).StatusCode);
+        using var client = factory.Client("u1");
+        var permissions = MemoryAccessStore.Empty(); permissions["contracts.client"] = new(true, false, false);
+        factory.Store.Save("u1", 0, permissions);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/counterparties")).StatusCode);
+        permissions["counterparties"] = new(true, false, false);
+        factory.Store.Save("u1", 1, permissions);
+        using var response = await client.GetAsync("/api/v1/counterparties");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Contains("db;dur=", response.Headers.GetValues("Server-Timing").Single());
+        var rows = await response.Content.ReadFromJsonAsync<CounterpartyRow[]>();
+        Assert.Equal(2, Assert.Single(rows!).ContractCount);
+        using var other = factory.Client("u2");
+        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync("/api/v1/counterparties")).StatusCode);
+    }
+    private sealed class FakeCounterparties : ICounterpartyStore
+    {
+        public Task<List<CounterpartyRow>> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(
+            new List<CounterpartyRow> { new(Guid.NewGuid(), "Организация", "Организация", "123", null, "456", null, false, 2, 2, 1) });
+    }
     private sealed class FakeContracts : IContractStore
     {
         public Task<List<ContractRow>> ReadAsync(string type, CancellationToken cancellationToken) =>
@@ -123,6 +149,7 @@ public class AccessControlTests
             {
                 services.AddSingleton(Store);
                 services.AddSingleton<IContractStore, FakeContracts>();
+                services.AddSingleton<ICounterpartyStore, FakeCounterparties>();
                 services.AddAuthentication(o => { o.DefaultAuthenticateScheme = "AccessTest"; o.DefaultChallengeScheme = "AccessTest"; })
                     .AddScheme<AuthenticationSchemeOptions, UserHandler>("AccessTest", _ => { });
             });

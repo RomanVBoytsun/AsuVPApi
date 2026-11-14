@@ -79,3 +79,21 @@ ASUVPApp проверяет CSRF перед передачей POST в API; API 
 
 Финансовые показатели карточек остаются временными значениями интерфейса, API их не рассчитывает.
 Для SQL-интеграционных тестов задайте `SLP_TEST_CONNECTION` перед `dotnet test`.
+
+## Контрагенты договоров
+
+GET /api/v1/counterparties возвращает уникальные dbo.Company с обеих сторон всех договоров
+AGREEMENT-TEO и AGREEMENT-CARRIER. Ограничения по датам действия отсутствуют.
+Для источника действуют те же IsDeleted-фильтры документов, договоров, шаблонов и типов,
+что в GET contracts; архивные компании, участвующие в таких договорах, сохраняются в выборке.
+Уникальность определяется Company.Id. COUNT(DISTINCT DocumentId) исключает двойной подсчёт
+договора, если организация находится с обеих его сторон; отдельно возвращаются количества по ролям.
+
+Поля ответа: id, shortName, fullName, inn, kpp, okpo, ogrn, isDeleted,
+contractCount, customerContractCount, performerContractCount. Финансовых данных нет.
+Требуется действующий JWT и самостоятельное прикладное разрешение counterparties.view;
+разрешение на просмотр договоров само по себе не предоставляет доступ к этому методу.
+401 — нет JWT, 403 — нет права, 503 — SLP недоступна. Ответ имеет no-store и Server-Timing.
+SQL-доступ использует уже настроенные SELECT на те же пять таблиц; новые права не требуются.
+
+Карточка контрагента дополнительно получает entityType (dbo.Template.Name по Company.TemplateId), countryName/countryCode (NSI.Country по CountryId), address (Company.PrintAdress), activeContractCount и activeClientContractCount/activePartnerContractCount. Действие рассчитывается на текущую дату так же, как в договорах; каждая организация и каждый договор учитываются однократно, в том числе при участии с обеих сторон. Для чтения страны пулу API дополнительно требуется SELECT на NSI.Country; readiness проверяет и этот справочник.
