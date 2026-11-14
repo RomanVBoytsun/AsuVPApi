@@ -1,3 +1,4 @@
+using AsuVPApi.Sample.Counterparties;
 using AsuVPApi.Sample.Contracts;
 using AsuVPApi.Configuration;
 using AsuVPApi.Extensions;
@@ -24,6 +25,7 @@ using System.Threading.RateLimiting;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false).AddEnvironmentVariables();
 builder.Services.AddScoped<IContractStore, SqlContractStore>();
+builder.Services.AddScoped<ICounterpartyStore, SqlCounterpartyStore>();
 builder.Services.AddSingleton(_ => new MemoryAccessStore(
     builder.Configuration.GetSection("AccessControl:Users").Get<AccessUser[]>() ?? [],
     builder.Configuration.GetSection("AccessControl:AdministratorUserIds").Get<string[]>() ?? []));
@@ -146,7 +148,7 @@ if (app.Configuration.GetValue<bool>("Swagger:Enabled") && app.Environment.IsDev
 }
 
 app.Use(async (context, next) => {
-    if (context.Request.Path.StartsWithSegments("/api/v1/contracts") || context.Request.Path.StartsWithSegments("/api/v1/access") || context.Request.Path.StartsWithSegments("/api/v1/admin"))
+    if (context.Request.Path.StartsWithSegments("/api/v1/contracts") || context.Request.Path.StartsWithSegments("/api/v1/counterparties") || context.Request.Path.StartsWithSegments("/api/v1/access") || context.Request.Path.StartsWithSegments("/api/v1/admin"))
         context.Response.Headers.CacheControl = "no-store";
     await next();
 });
@@ -154,6 +156,7 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapAccessEndpoints();
 app.MapContractEndpoints();
+app.MapCounterpartyEndpoints();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }))
    .WithName("LivenessCheck")
