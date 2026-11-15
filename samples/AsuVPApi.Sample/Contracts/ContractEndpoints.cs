@@ -8,7 +8,7 @@ namespace AsuVPApi.Sample.Contracts;
 public record ContractRow(Guid Id, string? Number, DateTime? Date, string? Name,
     string? Customer, string? CustomerInn, string? CustomerOkpo,
     string? Performer, string? PerformerInn, string? PerformerOkpo,
-    bool IsActive, string? Template, string Type, DateTime? DateBeg = null, DateTime? DateEnd = null, DateTime? DateStop = null);
+    bool IsActive, string? Template, string Type, DateTime? DateBeg = null, DateTime? DateEnd = null, DateTime? DateStop = null, Guid? CustomerId = null, Guid? PerformerId = null);
 
 public interface IContractStore
 {
@@ -36,7 +36,7 @@ public sealed class SqlContractStore(IConfiguration configuration) : IContractSt
                     AND (agr.DateEnd IS NULL OR agr.DateEnd >= @Today)
                     AND (agr.DateStop IS NULL OR agr.DateStop > @Today)
                     THEN 1 ELSE 0 END AS bit),
-                tem.Name, agr.DateBeg, agr.DateEnd, agr.DateStop
+                tem.Name, agr.DateBeg, agr.DateEnd, agr.DateStop, doc.CustomerCompanyId, doc.PerformerCompanyId
             FROM dbo.Document AS doc
             INNER JOIN dbo.Agreement AS agr ON agr.DocumentId = doc.Id AND agr.IsDeleted = 0
             INNER JOIN dbo.Template AS tem ON tem.Id = doc.TemplateId AND tem.IsDeleted = 0
@@ -59,7 +59,9 @@ public sealed class SqlContractStore(IConfiguration configuration) : IContractSt
                 reader.GetBoolean(10), Text(11), type,
                 reader.IsDBNull(12) ? null : reader.GetDateTime(12),
                 reader.IsDBNull(13) ? null : reader.GetDateTime(13),
-                reader.IsDBNull(14) ? null : reader.GetDateTime(14)));
+                reader.IsDBNull(14) ? null : reader.GetDateTime(14),
+                reader.IsDBNull(15) ? null : reader.GetGuid(15),
+                reader.IsDBNull(16) ? null : reader.GetGuid(16)));
         }
         return rows;
     }
@@ -69,7 +71,7 @@ public static class ContractEndpoints
 {
     public static void MapContractEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/v1/contracts", async (string? type, HttpContext context,
+        app.MapGet("/api/v1/contracts", async (string? type, Guid? companyId, HttpContext context,
             MemoryAccessStore access, IContractStore store, ILogger<SqlContractStore> logger,
             CancellationToken cancellationToken) =>
         {
@@ -81,6 +83,7 @@ public static class ContractEndpoints
             {
                 var timer = Stopwatch.StartNew();
                 var rows = await store.ReadAsync(type, cancellationToken);
+                if (companyId.HasValue) rows = rows.Where(row => row.CustomerId == companyId || row.PerformerId == companyId).ToList();
                 timer.Stop();
                 context.Response.Headers["Server-Timing"] = "db;dur=" + timer.Elapsed.TotalMilliseconds.ToString("F2", CultureInfo.InvariantCulture);
                 return Results.Ok(rows);

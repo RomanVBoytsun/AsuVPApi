@@ -35,6 +35,23 @@ public class AccessControlTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/contracts?type=other")).StatusCode);
     }
 
+    [Theory]
+    [InlineData("11111111-1111-1111-1111-111111111111", 1)]
+    [InlineData("22222222-2222-2222-2222-222222222222", 1)]
+    [InlineData("33333333-3333-3333-3333-333333333333", 0)]
+    public async Task ContractsMatchEitherCompanySide(string companyId, int expected)
+    {
+        using var factory = new Factory();
+        using var client = factory.Client("u1");
+        var permissions = MemoryAccessStore.Empty();
+        permissions["contracts.client"] = new(true, false, false);
+        factory.Store.Save("u1", 0, permissions);
+        var rows = await client.GetFromJsonAsync<ContractRow[]>("/api/v1/contracts?type=client&companyId=" + companyId);
+        Assert.Equal(expected, rows!.Length);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/contracts?type=partner&companyId=" + companyId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/contracts?type=client&companyId=invalid")).StatusCode);
+    }
+
     [Fact]
     public async Task CounterpartiesRequireTheirOwnViewPermission()
     {
@@ -64,7 +81,8 @@ public class AccessControlTests
     {
         public Task<List<ContractRow>> ReadAsync(string type, CancellationToken cancellationToken) =>
             Task.FromResult(new List<ContractRow> { new(Guid.NewGuid(), "123", null, "Договор", "Заказчик",
-                "1234567890", "12345678", "Исполнитель", null, null, true, "Шаблон", type) });
+                "1234567890", "12345678", "Исполнитель", null, null, true, "Шаблон", type,
+                CustomerId: Guid.Parse("11111111-1111-1111-1111-111111111111"), PerformerId: Guid.Parse("22222222-2222-2222-2222-222222222222")) });
     }
     [Theory]
     [InlineData(false, false, false)]
