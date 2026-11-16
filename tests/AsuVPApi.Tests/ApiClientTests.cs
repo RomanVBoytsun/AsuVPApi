@@ -104,8 +104,8 @@ public class ApiIntegrationTests
     }
 
     [Theory]
-    [InlineData("/api/v1/contracts?type=client")]
-    [InlineData("/api/v1/contracts?type=partner")]
+    [InlineData("/api/v1/agreements?type=client")]
+    [InlineData("/api/v1/agreements?type=partner")]
     [InlineData("/api/v1/access/me")]
     [InlineData("/api/v1/admin/access/")]
     public async Task ContractEndpointsRequireJwt(string path)
@@ -126,10 +126,10 @@ public class ApiIntegrationTests
         }));
         using var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", CreateToken("asu_telemetry_reader"));
-        using var allowed = await client.GetAsync("/api/v1/contracts?type=client");
+        using var allowed = await client.GetAsync("/api/v1/agreements?type=client");
         Assert.Equal(HttpStatusCode.OK, allowed.StatusCode);
         Assert.True(allowed.Headers.CacheControl?.NoStore);
-        using var denied = await client.GetAsync("/api/v1/contracts?type=partner");
+        using var denied = await client.GetAsync("/api/v1/agreements?type=partner");
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         using var admin = await client.GetAsync("/api/v1/admin/access/");
         Assert.Equal(HttpStatusCode.Forbidden, admin.StatusCode);

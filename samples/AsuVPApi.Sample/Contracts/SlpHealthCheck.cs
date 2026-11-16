@@ -21,6 +21,13 @@ public sealed class SlpHealthCheck(IConfiguration configuration) : IHealthCheck
                 JOIN NSI.Reference ref ON ref.Id = tem.TemplateTypeId
                 LEFT JOIN dbo.Company company ON company.Id = doc.CustomerCompanyId
                 LEFT JOIN NSI.Country country ON country.Id = company.CountryId;
+                SELECT TOP (0) p.Id, sf.Name, st.Name, ck.Name, fr.FreightName
+                FROM dbo.Precalculation p
+                LEFT JOIN NSI.Station sf ON sf.Id = p.StationFromId
+                LEFT JOIN NSI.Station st ON st.Id = p.StationToId
+                LEFT JOIN NSI.CarKind ck ON ck.Id = p.CarKindId
+                LEFT JOIN NSI.FrCustom fr ON fr.Id = p.FrCustomId
+                LEFT JOIN dbo.Document2Document link ON link.ChildId=p.Id;
                 """;
             await command.ExecuteNonQueryAsync(cancellationToken);
             return HealthCheckResult.Healthy();

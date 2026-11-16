@@ -1,13 +1,17 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Security.Claims;
+using System.Text.Json.Serialization;
 using Microsoft.Data.SqlClient;
 
 namespace AsuVPApi.Sample.Contracts;
 
-public record ContractRow(Guid Id, string? Number, DateTime? Date, string? Name,
-    string? Customer, string? CustomerInn, string? CustomerOkpo,
-    string? Performer, string? PerformerInn, string? PerformerOkpo,
+public record ContractRow(Guid Id,
+    [property: JsonPropertyName("agreementNumber")] string? Number,
+    [property: JsonPropertyName("agreementDate")] DateTime? Date,
+    [property: JsonPropertyName("agreementName")] string? Name,
+    [property: JsonPropertyName("customerName")] string? Customer, string? CustomerInn, string? CustomerOkpo,
+    [property: JsonPropertyName("performerName")] string? Performer, string? PerformerInn, string? PerformerOkpo,
     bool IsActive, string? Template, string Type, DateTime? DateBeg = null, DateTime? DateEnd = null, DateTime? DateStop = null, Guid? CustomerId = null, Guid? PerformerId = null);
 
 public interface IContractStore
@@ -71,7 +75,7 @@ public static class ContractEndpoints
 {
     public static void MapContractEndpoints(this WebApplication app)
     {
-        app.MapGet("/api/v1/contracts", async (string? type, Guid? companyId, HttpContext context,
+        app.MapGet("/api/v1/agreements", async (string? type, Guid? companyId, HttpContext context,
             MemoryAccessStore access, IContractStore store, ILogger<SqlContractStore> logger,
             CancellationToken cancellationToken) =>
         {
