@@ -53,8 +53,8 @@ ConnectionStrings__Postgres=Host=<db>;Database=<db>;Username=<user>;Password=<se
 
 ## Локальный IIS и readiness
 
-Сайт `AsuVPApi` использует HTTPS на `https://localhost:8443`. Локальная PostgreSQL для API размещена в отдельном контейнере `asuvpapi-postgres` на `127.0.0.1:5433`, база `asuvpapi`, постоянный том `asuvpapi-postgres-data`. Контейнер имеет политику перезапуска `unless-stopped`. Контейнер `keycloak-postgres` принадлежит Keycloak и для телеметрии не используется.
+Сайт `AsuVPApi` использует HTTPS на `https://localhost:8443`. Локальная PostgreSQL для API размещена в отдельном контейнере `postgres-asuvp` (образ `postgres:18.7`) на `127.0.0.1:5601`, база `asuvpapi`, постоянный том `postgres-asuvp-api-18-data`, подключённый к `/var/lib/postgresql`. Контейнер имеет политику перезапуска `unless-stopped`. Контейнер `keycloak-postgres` принадлежит Keycloak и для телеметрии не используется.
 
-Если Docker был остановлен, запустите Docker и проверьте `docker start asuvpapi-postgres`. Настройки подключения находятся в конфигурации IIS, секреты не копируются в репозиторий. Для новой пустой БД задайте `ConnectionStrings__Postgres` в окружении и выполните `dotnet ef database update --project samples/AsuVPApi.Sample`.
+Если Docker был остановлен, запустите Docker и проверьте `docker start postgres-asuvp`. Настройки подключения находятся в конфигурации IIS, секреты не копируются в репозиторий. Для новой пустой БД задайте `ConnectionStrings__Postgres` в окружении и выполните `dotnet ef database update --project samples/AsuVPApi.Sample`.
 
 `GET /health/ready` возвращает JSON с полями `status` и `checks` (`Postgres_DB`, `Keycloak_Availability`), без исключений и секретов. При отказе зависимости ответ остаётся `503`, при исправных зависимостях — `200`. `GET /health/live` не зависит от БД и Keycloak.

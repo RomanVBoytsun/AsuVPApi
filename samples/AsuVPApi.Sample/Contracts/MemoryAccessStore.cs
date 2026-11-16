@@ -15,7 +15,8 @@ public sealed class MemoryAccessStore
     public static readonly AccessResource[] Resources = [
         new("counterparties", "Контрагенты", "Взаиморасчеты"),
         new("contracts.client", "Договоры с клиентами", "Договоры"),
-        new("contracts.partner", "Договоры с соисполнителями", "Договоры")
+        new("contracts.partner", "Договоры с соисполнителями", "Договоры"),
+        new("precalculations", "Тарифный калькулятор", "Заказы")
     ];
     private readonly object gate = new();
     private readonly HashSet<string> administrators;

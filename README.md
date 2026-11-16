@@ -2,6 +2,8 @@
 
 API получения договоров SLP и обмена телеметрией на ASP.NET Core 8 с SQL Server, PostgreSQL и авторизацией Keycloak, а также типизированная клиентская библиотека для межсистемного обмена.
 
+Чтение финансовых операций договоров из ASUVP_RAT: [метод, параметры и права подключения](docs/contract-transactions.md).
+
 ## Структура
 
 - `src/AsuVPApi` — HTTP-клиент, получение и кеширование сервисного JWT, политики устойчивости.
@@ -51,8 +53,8 @@ JWT должен иметь аудиторию `asu-upper-api` (либо зна�
 
 | Метод | Назначение | Доступ |
 |---|---|---|
-| `GET /api/v1/contracts?type=client` | Организации перевозок (`AGREEMENT-TEO`) | JWT + `contracts.client.view` |
-| `GET /api/v1/contracts?type=partner` | С экспедиторами (`AGREEMENT-CARRIER`) | JWT + `contracts.partner.view` |
+| `GET /api/v1/agreements?type=client` | Организации перевозок (`AGREEMENT-TEO`) | JWT + `contracts.client.view` |
+| `GET /api/v1/agreements?type=partner` | С экспедиторами (`AGREEMENT-CARRIER`) | JWT + `contracts.partner.view` |
 | `GET /api/v1/access/me` | Прикладные права текущего пользователя | JWT с subject |
 | `GET /api/v1/admin/access/` | Матрица прав и настроенные пользователи | Настроенный администратор |
 | `POST /api/v1/admin/access/{userId}` | Сохранение прав с проверкой версии | Настроенный администратор |

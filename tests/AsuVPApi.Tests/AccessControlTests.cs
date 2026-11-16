@@ -17,22 +17,196 @@ namespace AsuVPApi.Tests;
 
 public class AccessControlTests
 {
+    private const string BalancePath="/api/v1/settlements/opening-balance?companyId=22222222-2222-2222-2222-222222222222&before=2026-11-01";
+    [Fact]
+    public async Task BalanceGroupsCalculateOnlySelectedContractType()
+    {
+        using var factory=new Factory();using var client=factory.Client("u1");
+        factory.Opening.Contracts.Add(new(Guid.NewGuid(),"AGREEMENT-CARRIER"));
+        var rules=MemoryAccessStore.Empty();rules["counterparties"]=new(true,false,false);rules["contracts.client"]=new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        Assert.Equal(HttpStatusCode.OK,(await client.GetAsync(BalancePath+"&type=client")).StatusCode);
+        Assert.Equal("AGREEMENT-TEO",Assert.Single(factory.Opening.LastContracts).Type);
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(BalancePath+"&type=partner")).StatusCode);
+        Assert.Equal(1,factory.Opening.ReadCalls);
+        rules["contracts.partner"]=new(true,false,false);factory.Store.Save("u1",1,rules);
+        Assert.Equal(HttpStatusCode.OK,(await client.GetAsync(BalancePath+"&type=partner")).StatusCode);
+        Assert.Equal("AGREEMENT-CARRIER",Assert.Single(factory.Opening.LastContracts).Type);
+        Assert.Equal(HttpStatusCode.BadRequest,(await client.GetAsync(BalancePath+"&type=other")).StatusCode);
+    }
+    [Fact]
+    public async Task PeriodMovementUsesPaymentsMinusActsAndFines()
+    {
+        using var factory=new Factory();using var client=factory.Client("u1");
+        var rules=MemoryAccessStore.Empty();rules["counterparties"]=new(true,false,false);rules["contracts.client"]=new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        var data=await client.GetFromJsonAsync<OpeningBalanceResult>(BalancePath+"&through=2026-11-30");
+        Assert.Equal(new DateOnly(2026,11,30),data!.Movement!.Through);
+        Assert.Equal(1000m,data.Movement.Paid);Assert.Equal(200m,data.Movement.Accrued);Assert.Equal(50m,data.Movement.Fines);Assert.Equal(750m,data.Movement.Net);
+        Assert.Equal(65432m,data.UnbilledWork);Assert.Equal(4L,data.UnbilledOperationCount);
+        Assert.Equal(20000m,data.InvoicedWork);Assert.Equal(1L,data.InvoicedWorkRouteCount);
+        Assert.Equal(HttpStatusCode.BadRequest,(await client.GetAsync(BalancePath+"&through=2026-10-31")).StatusCode);
+    }
+    [Fact]
+    public async Task OpeningBalanceRequiresPermissionsForEveryContractInScope()
+    {
+        using var factory=new Factory();using var anonymous=factory.Client(null);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync(BalancePath)).StatusCode);
+        using var client=factory.Client("u1");
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(BalancePath)).StatusCode);
+        var rules=MemoryAccessStore.Empty();rules["counterparties"]=new(true,false,false);rules["contracts.client"]=new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        factory.Opening.Contracts.Add(new(Guid.NewGuid(),"AGREEMENT-CARRIER"));
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(BalancePath)).StatusCode);
+        Assert.Equal(0,factory.Opening.ReadCalls);
+    }
+    [Fact]
+    public async Task OpeningBalanceReturnsIndependentCurrenciesAndMappingCoverage()
+    {
+        using var factory=new Factory();using var client=factory.Client("u1");
+        var rules=MemoryAccessStore.Empty();rules["counterparties"]=new(true,false,false);rules["contracts.client"]=new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        using var response=await client.GetAsync(BalancePath);
+        Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var data=await response.Content.ReadFromJsonAsync<OpeningBalanceResult>();
+        Assert.Equal(new DateOnly(2026,11,1),data!.Before);
+        Assert.Equal(1,data.ContractCount);Assert.Equal(1,data.LinkedContractCount);
+        Assert.Equal(2,data.Balances.Count);
+        Assert.Equal(-123.4567m,data.Balances[0].SummaWithNds);
+        Assert.Equal(-123.4567m,data.RublesWithNds);
+        var operation=Assert.Single(data.Operations!);
+        Assert.Equal("Payment",operation.Code);
+        Assert.Equal(data.RublesWithNds,operation.SummaWithNds);
+        Assert.Equal("USD",data.Balances[1].CurrencyCode);
+    }
+    [Fact]
+    public async Task OpeningBalanceDoesNotTreatAnotherCompanyContractAsZero()
+    {
+        using var factory=new Factory();using var client=factory.Client("u1");
+        var rules=MemoryAccessStore.Empty();rules["counterparties"]=new(true,false,false);rules["contracts.client"]=new(true,false,false);
+        factory.Store.Save("u1",0,rules);factory.Opening.Contracts.Clear();
+        Assert.Equal(HttpStatusCode.NotFound,(await client.GetAsync(BalancePath+"&contractId=11111111-1111-1111-1111-111111111111")).StatusCode);
+        Assert.Equal(0,factory.Opening.ReadCalls);
+        var empty=await client.GetFromJsonAsync<OpeningBalanceResult>(BalancePath);
+        Assert.Equal(0,empty!.ContractCount);
+    }
+    private sealed class FakeOpeningBalances : IOpeningBalanceStore
+    {
+        public List<BalanceContract> Contracts { get; }=[new(Guid.Parse("11111111-1111-1111-1111-111111111111"),"AGREEMENT-TEO")];
+        public int ReadCalls {get;private set;}
+        public BalanceContract[] LastContracts {get;private set;}=[];
+        public Task<List<BalanceContract>> ScopeAsync(Guid companyId,Guid? contractId,CancellationToken ct)=>Task.FromResult(Contracts);
+        public Task<OpeningBalanceResult> ReadAsync(List<BalanceContract> contracts,DateOnly before,CancellationToken ct,DateOnly? through=null)
+        {
+            ReadCalls++;
+            LastContracts=contracts.ToArray();
+            return Task.FromResult(new OpeningBalanceResult(before,contracts.Count,contracts.Count,
+                [new(1,"руб","Рубль",-100m,-23.4567m,-123.4567m,3),new(2,"USD","Доллар",10m,0m,10m,1)],
+                [new(1,"Payment","Платёж",3,-123.4567m)],through.HasValue?new PeriodMovement(through.Value,
+                    [new("Payment","Платёж",1,1000m,1000m),new("ActCompletionWork","Акт",1,200m,-200m),new("FineToClient","Штраф",1,50m,-50m)]):null,
+                    through.HasValue?65432m:null,through.HasValue?4L:null,through.HasValue?20000m:null,through.HasValue?1L:null));
+        }
+    }
+    private const string TransactionPath = "/api/v1/agreements/11111111-1111-1111-1111-111111111111/transactions?from=2026-11-01&to=2026-11-30";
+    [Fact]
+    public async Task TransactionsRequireAuthenticationAndContractPermission()
+    {
+        using var factory = new Factory();
+        using var anonymous = factory.Client(null);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync(TransactionPath)).StatusCode);
+        using var client = factory.Client("u1");
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(TransactionPath)).StatusCode);
+        var rules = MemoryAccessStore.Empty(); rules["contracts.partner"] = new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(TransactionPath)).StatusCode);
+        Assert.Equal(0,factory.Transactions.ReadCalls);
+    }
+    [Fact]
+    public async Task TransactionsPreserveAmountsStornoCurrencyAndPaging()
+    {
+        using var factory = new Factory(); using var client = factory.Client("u1");
+        var rules = MemoryAccessStore.Empty(); rules["contracts.client"] = new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        using var response = await client.GetAsync(TransactionPath+"&page=2&pageSize=10");
+        Assert.Equal(HttpStatusCode.OK,response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Contains("db;dur=",response.Headers.GetValues("Server-Timing").Single());
+        var data = await response.Content.ReadFromJsonAsync<ContractTransactionPage>();
+        Assert.Equal(2,data!.Page); Assert.Equal(10,data.PageSize);
+        Assert.Equal(new DateOnly(2026,11,30),data.To);
+        var item = Assert.Single(data.Items);
+        Assert.Equal(-123.4567m,item.SummaWithNds);
+        Assert.True(item.IsStorno); Assert.Equal("RUB",item.CurrencyCode);
+    }
+    [Theory]
+    [InlineData("&page=0")]
+    [InlineData("&pageSize=201")]
+    [InlineData("&pageSize=0")]
+    [InlineData("&page=-1")]
+    public async Task TransactionsRejectInvalidPaging(string query)
+    {
+        using var factory = new Factory(); using var client = factory.Client("u1");
+        var rules = MemoryAccessStore.Empty(); rules["contracts.client"] = new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        Assert.Equal(HttpStatusCode.BadRequest,(await client.GetAsync(TransactionPath+query)).StatusCode);
+        Assert.Equal(0,factory.Transactions.ReadCalls);
+    }
+    [Theory]
+    [InlineData("2026-12-01","2026-11-01")]
+    [InlineData("2026-11-01","9999-12-31")]
+    [InlineData("bad","2026-11-01")]
+    public async Task TransactionsRejectInvalidDates(string from,string to)
+    {
+        using var factory = new Factory(); using var client = factory.Client("u1");
+        var rules = MemoryAccessStore.Empty(); rules["contracts.client"] = new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        Assert.Equal(HttpStatusCode.BadRequest,(await client.GetAsync(TransactionPath.Split('?')[0]+$"?from={from}&to={to}")).StatusCode);
+        Assert.Equal(0,factory.Transactions.ReadCalls);
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TransactionsReportMissingSlpOrRatContract(bool slpMissing)
+    {
+        using var factory = new Factory(); using var client = factory.Client("u1");
+        var rules = MemoryAccessStore.Empty(); rules["contracts.client"] = new(true,false,false);
+        factory.Store.Save("u1",0,rules);
+        factory.Transactions.Type = slpMissing?null:"AGREEMENT-TEO";
+        factory.Transactions.Missing = true;
+        Assert.Equal(HttpStatusCode.NotFound,(await client.GetAsync(TransactionPath)).StatusCode);
+        Assert.Equal(slpMissing?0:1,factory.Transactions.ReadCalls);
+    }
+    private sealed class FakeTransactions : ITransactionStore
+    {
+        public string? Type { get; set; } = "AGREEMENT-TEO";
+        public bool Missing { get; set; }
+        public int ReadCalls { get; private set; }
+        public Task<string?> ContractTypeAsync(Guid id,CancellationToken cancellationToken) => Task.FromResult(Type);
+        public Task<ContractTransactionPage?> ReadAsync(Guid id,DateOnly from,DateOnly to,int page,int pageSize,CancellationToken cancellationToken)
+        {
+            ReadCalls++;
+            return Task.FromResult<ContractTransactionPage?>(Missing?null:new(id,from,to,page,pageSize,100,
+                [new(1,2,new DateTime(2026,11,1),3,"Payment","Платёж",true,true,-100m,-23.4567m,-123.4567m,
+                    4,"RUB",-100m,-23.4567m,-123.4567m,4,"RUB",1m,"Payment",5)]));
+        }
+    }
     private static AccessUser[] Users => [new("u1", "Пользователь 1", "user1"), new("u2", "Пользователь 2", "user2")];
     [Fact]
     public async Task ContractsAreFilteredByPermissionAndRequireKnownType()
     {
         using var factory = new Factory();
         using var anonymous = factory.Client(null);
-        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/v1/contracts?type=client")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await anonymous.GetAsync("/api/v1/agreements?type=client")).StatusCode);
         using var client = factory.Client("u1");
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/contracts?type=client")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/agreements?type=client")).StatusCode);
         var permissions = MemoryAccessStore.Empty();
         permissions["contracts.client"] = new(true, false, false);
         factory.Store.Save("u1", 0, permissions);
-        var rows = await client.GetFromJsonAsync<ContractRow[]>("/api/v1/contracts?type=client");
+        var rows = await client.GetFromJsonAsync<ContractRow[]>("/api/v1/agreements?type=client");
         Assert.Equal("client", Assert.Single(rows!).Type);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/contracts?type=partner")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/contracts?type=other")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/agreements?type=partner")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/agreements?type=other")).StatusCode);
     }
 
     [Theory]
@@ -46,10 +220,10 @@ public class AccessControlTests
         var permissions = MemoryAccessStore.Empty();
         permissions["contracts.client"] = new(true, false, false);
         factory.Store.Save("u1", 0, permissions);
-        var rows = await client.GetFromJsonAsync<ContractRow[]>("/api/v1/contracts?type=client&companyId=" + companyId);
+        var rows = await client.GetFromJsonAsync<ContractRow[]>("/api/v1/agreements?type=client&companyId=" + companyId);
         Assert.Equal(expected, rows!.Length);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/contracts?type=partner&companyId=" + companyId)).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/contracts?type=client&companyId=invalid")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/api/v1/agreements?type=partner&companyId=" + companyId)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/v1/agreements?type=client&companyId=invalid")).StatusCode);
     }
 
     [Fact]
@@ -77,10 +251,24 @@ public class AccessControlTests
         public Task<List<CounterpartyRow>> ReadAsync(CancellationToken cancellationToken) => Task.FromResult(
             new List<CounterpartyRow> { new(Guid.NewGuid(), "Организация", "Организация", "123", null, "456", null, false, 2, 2, 1) });
     }
+    [Fact]
+    public async Task AgreementResponseUsesRenamedJsonFields()
+    {
+        using var factory = new Factory(); using var client = factory.Client("owner");
+        var response = await client.GetFromJsonAsync<JsonElement>("/api/v1/agreements?type=client");
+        var row = response[0];
+        Assert.Equal("123", row.GetProperty("agreementNumber").GetString());
+        Assert.Equal(new DateTime(2026, 11, 16), row.GetProperty("agreementDate").GetDateTime());
+        Assert.Equal("Договор", row.GetProperty("agreementName").GetString());
+        Assert.Equal("Заказчик", row.GetProperty("customerName").GetString());
+        Assert.Equal("Исполнитель", row.GetProperty("performerName").GetString());
+        foreach (var oldName in new[] { "number", "date", "name", "customer", "performer" })
+            Assert.False(row.TryGetProperty(oldName, out _));
+    }
     private sealed class FakeContracts : IContractStore
     {
         public Task<List<ContractRow>> ReadAsync(string type, CancellationToken cancellationToken) =>
-            Task.FromResult(new List<ContractRow> { new(Guid.NewGuid(), "123", null, "Договор", "Заказчик",
+            Task.FromResult(new List<ContractRow> { new(Guid.NewGuid(), "123", new DateTime(2026, 11, 16), "Договор", "Заказчик",
                 "1234567890", "12345678", "Исполнитель", null, null, true, "Шаблон", type,
                 CustomerId: Guid.Parse("11111111-1111-1111-1111-111111111111"), PerformerId: Guid.Parse("22222222-2222-2222-2222-222222222222")) });
     }
@@ -151,8 +339,57 @@ public class AccessControlTests
         Assert.False(store.For("other")["contracts.client"].View);
         Assert.False(store.For("owner")["contracts.client"].Edit);
     }
+    [Theory]
+    [InlineData(null, HttpStatusCode.Unauthorized)]
+    [InlineData("u1", HttpStatusCode.Forbidden)]
+    [InlineData("owner", HttpStatusCode.OK)]
+    public async Task PrecalculationsRequireTheirOwnViewPermission(string? user, HttpStatusCode expected)
+    {
+        using var factory = new Factory(); using var client = factory.Client(user);
+        using var response = await client.GetAsync("/api/v1/precalculations");
+        Assert.Equal(expected, response.StatusCode);
+    }
+    [Theory]
+    [InlineData("page=0")]
+    [InlineData("pageSize=101")]
+    [InlineData("sort=Summa%3BDELETE")]
+    [InlineData("from=2026-11-16&to=2026-11-01")]
+    [InlineData("to=9999-12-31")]
+    [InlineData("agreementStatus=unknown")]
+    [InlineData("agreementStatus=without&agreement=test")]
+    public async Task PrecalculationsRejectInvalidQuery(string query)
+    {
+        using var factory = new Factory(); using var client = factory.Client("owner");
+        using var response = await client.GetAsync("/api/v1/precalculations?" + query);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+    [Fact]
+    public async Task PrecalculationGrantDoesNotRequireContractAccessAndForwardsQuery()
+    {
+        using var factory = new Factory(); using var client = factory.Client("u1");
+        var permissions = MemoryAccessStore.Empty(); permissions["precalculations"] = new(true, false, false);
+        Assert.Equal("ok", factory.Store.Save("u1", 0, permissions));
+        using var response = await client.GetAsync("/api/v1/precalculations?page=2&pageSize=10&sort=amountDesc&search=%D0%93%D1%80%D1%83%D0%B7&from=2026-11-01&to=2026-11-16&stationFrom=%20A%26B%20&stationTo=C%2BD&agreement=D%26E&agreementStatus=with");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<PrecalculationPage>();
+        Assert.Equal(2, body!.Page); Assert.Equal(10, body.PageSize);
+        Assert.Equal(new(2, 10, "Груз", "amountDesc", new(2026, 11, 1), new(2026, 11, 16), "A&B", "C+D", "D&E", "with"), factory.Precalculations.LastQuery);
+        Assert.True(response.Headers.Contains("Server-Timing"));
+    }
+    private sealed class FakePrecalculations : IPrecalculationStore
+    {
+        public PrecalculationQuery? LastQuery { get; private set; }
+        public Task<PrecalculationPage> ReadAsync(PrecalculationQuery query, CancellationToken cancellationToken)
+        {
+            LastQuery = query;
+            return Task.FromResult(new PrecalculationPage([], 0, query.Page, query.PageSize));
+        }
+    }
     private sealed class Factory : WebApplicationFactory<Program>
     {
+        public FakeTransactions Transactions { get; } = new();
+        public FakePrecalculations Precalculations { get; } = new();
+        public FakeOpeningBalances Opening { get; } = new();
         public MemoryAccessStore Store { get; } = new(Users, ["owner"]);
         public HttpClient Client(string? user)
         {
@@ -167,7 +404,10 @@ public class AccessControlTests
             {
                 services.AddSingleton(Store);
                 services.AddSingleton<IContractStore, FakeContracts>();
+                services.AddSingleton<IPrecalculationStore>(Precalculations);
                 services.AddSingleton<ICounterpartyStore, FakeCounterparties>();
+                services.AddSingleton<ITransactionStore>(Transactions);
+                services.AddSingleton<IOpeningBalanceStore>(Opening);
                 services.AddAuthentication(o => { o.DefaultAuthenticateScheme = "AccessTest"; o.DefaultChallengeScheme = "AccessTest"; })
                     .AddScheme<AuthenticationSchemeOptions, UserHandler>("AccessTest", _ => { });
             });

@@ -25,7 +25,10 @@ using System.Threading.RateLimiting;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false).AddEnvironmentVariables();
 builder.Services.AddScoped<IContractStore, SqlContractStore>();
+builder.Services.AddScoped<IPrecalculationStore, SqlPrecalculationStore>();
 builder.Services.AddScoped<ICounterpartyStore, SqlCounterpartyStore>();
+builder.Services.AddScoped<ITransactionStore, SqlTransactionStore>();
+builder.Services.AddScoped<IOpeningBalanceStore, SqlOpeningBalanceStore>();
 builder.Services.AddSingleton(_ => new MemoryAccessStore(
     builder.Configuration.GetSection("AccessControl:Users").Get<AccessUser[]>() ?? [],
     builder.Configuration.GetSection("AccessControl:AdministratorUserIds").Get<string[]>() ?? []));
@@ -55,6 +58,7 @@ builder.Services.AddHttpClient();
 builder.Services.AddHealthChecks()
     .AddCheck<KeycloakHealthCheck>("Keycloak_Availability")
     .AddCheck<SlpHealthCheck>("SLP_DB")
+    .AddCheck<FinanceHealthCheck>("ASUVP_RAT_DB")
     .AddDbContextCheck<TelemetryDbContext>("Postgres_DB");
 
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
@@ -112,6 +116,8 @@ builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new OpenApiInfo { Title = "АСУ ВП API", Version = "v1", Description = "API обмена телеметрией и проверки авторизации. Для защищённых методов получите JWT в Keycloak и введите его через кнопку Authorize без префикса Bearer. Лимит: 100 запросов в минуту с одного IP-адреса." });
     c.OperationFilter<RussianResponseDescriptions>();
+    c.OperationFilter<PrecalculationOperationDescriptions>();
+    c.SchemaFilter<PrecalculationSchemaDescriptions>();
     c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Description = "Введите JWT-токен Keycloak (без 'Bearer')",
@@ -148,7 +154,7 @@ if (app.Configuration.GetValue<bool>("Swagger:Enabled") && app.Environment.IsDev
 }
 
 app.Use(async (context, next) => {
-    if (context.Request.Path.StartsWithSegments("/api/v1/contracts") || context.Request.Path.StartsWithSegments("/api/v1/counterparties") || context.Request.Path.StartsWithSegments("/api/v1/access") || context.Request.Path.StartsWithSegments("/api/v1/admin"))
+    if (context.Request.Path.StartsWithSegments("/api/v1/agreements") || context.Request.Path.StartsWithSegments("/api/v1/counterparties") || context.Request.Path.StartsWithSegments("/api/v1/access") || context.Request.Path.StartsWithSegments("/api/v1/admin"))
         context.Response.Headers.CacheControl = "no-store";
     await next();
 });
@@ -156,7 +162,10 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.MapAccessEndpoints();
 app.MapContractEndpoints();
+app.MapPrecalculationEndpoints();
 app.MapCounterpartyEndpoints();
+app.MapTransactionEndpoints();
+app.MapOpeningBalanceEndpoints();
 
 app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }))
    .WithName("LivenessCheck")
