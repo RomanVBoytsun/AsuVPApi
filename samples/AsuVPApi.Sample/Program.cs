@@ -29,9 +29,12 @@ builder.Services.AddScoped<IPrecalculationStore, SqlPrecalculationStore>();
 builder.Services.AddScoped<ICounterpartyStore, SqlCounterpartyStore>();
 builder.Services.AddScoped<ITransactionStore, SqlTransactionStore>();
 builder.Services.AddScoped<IOpeningBalanceStore, SqlOpeningBalanceStore>();
+builder.Services.AddScoped<IAgreementBalanceStore, SqlAgreementBalanceStore>();
+builder.Services.AddScoped<IMonthlyBalanceStore, SqlMonthlyBalanceStore>();
 builder.Services.AddSingleton(_ => new MemoryAccessStore(
     builder.Configuration.GetSection("AccessControl:Users").Get<AccessUser[]>() ?? [],
-    builder.Configuration.GetSection("AccessControl:AdministratorUserIds").Get<string[]>() ?? []));
+    builder.Configuration.GetSection("AccessControl:AdministratorUserIds").Get<string[]>() ?? [],
+    builder.Configuration.GetSection("AccessControl:DefaultPermissions").Get<Dictionary<string, string[]>>()));
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -166,8 +169,13 @@ app.MapPrecalculationEndpoints();
 app.MapCounterpartyEndpoints();
 app.MapTransactionEndpoints();
 app.MapOpeningBalanceEndpoints();
+app.MapAgreementBalanceEndpoints();
+app.MapMonthlyBalanceEndpoints();
 
-app.MapGet("/health/live", () => Results.Ok(new { status = "alive" }))
+var apiVersion = typeof(Program).Assembly
+    .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+    .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().Single().InformationalVersion;
+app.MapGet("/health/live", () => Results.Ok(new { status = "alive", version = apiVersion }))
    .WithName("LivenessCheck")
    .WithSummary("Проверка запуска приложения")
    .WithDescription("Возвращает 200 и объект со значением status=alive, если приложение принимает запросы. Не проверяет PostgreSQL и Keycloak. JWT не требуется.")
@@ -290,10 +298,10 @@ public partial class Program
 /// <summary>
 /// Модель запроса для авторизации.
 /// </summary>
+/// <param name="Username">Логин пользователя (например, test_user)</param>
+/// <param name="Password">Пароль пользователя</param>
 public record LoginRequest(
-    /// <summary>Логин пользователя (например, test_user)</summary>
     string Username,
-    /// <summary>Пароль пользователя</summary>
     string Password
 );
 

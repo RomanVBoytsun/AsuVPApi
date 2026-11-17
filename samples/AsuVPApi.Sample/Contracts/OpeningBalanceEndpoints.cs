@@ -5,7 +5,7 @@ using Microsoft.Data.SqlClient;
 
 namespace AsuVPApi.Sample.Contracts;
 
-public record BalanceContract(Guid Id,string Type);
+public record BalanceContract(Guid Id,string Type,DateOnly? StartDate=null);
 public record CurrencyBalance(int CurrencyId,string? CurrencyCode,string? CurrencyName,
     decimal Summa,decimal SummaNds,decimal SummaWithNds,long OperationCount,int? CurrencyNumericCode=null);
 public record OpeningBalanceOperation(int OperTypeId,string? Code,string? Name,long OperationCount,decimal SummaWithNds);
@@ -38,7 +38,7 @@ public sealed class SqlOpeningBalanceStore(IConfiguration configuration) : IOpen
         await connection.OpenAsync(ct);
         await using var command=connection.CreateCommand();command.CommandTimeout=30;
         command.CommandText="""
-            SELECT DISTINCT doc.Id,ref.CodeS FROM dbo.Document doc
+            SELECT DISTINCT doc.Id,ref.CodeS,agr.DateBeg FROM dbo.Document doc
             JOIN dbo.Agreement agr ON agr.DocumentId=doc.Id AND agr.IsDeleted=0
             JOIN dbo.Template tem ON tem.Id=doc.TemplateId AND tem.IsDeleted=0
             JOIN NSI.Reference ref ON ref.Id=tem.TemplateTypeId AND ref.IsDeleted=0
@@ -50,7 +50,7 @@ public sealed class SqlOpeningBalanceStore(IConfiguration configuration) : IOpen
         command.Parameters.Add("@ContractId",SqlDbType.UniqueIdentifier).Value=(object?)contractId ?? DBNull.Value;
         await using var reader=await command.ExecuteReaderAsync(ct);
         var result=new List<BalanceContract>();
-        while(await reader.ReadAsync(ct))result.Add(new(reader.GetGuid(0),reader.GetString(1)));
+        while(await reader.ReadAsync(ct))result.Add(new(reader.GetGuid(0),reader.GetString(1),reader.IsDBNull(2)?null:DateOnly.FromDateTime(reader.GetDateTime(2))));
         return result;
     }
     public async Task<OpeningBalanceResult> ReadAsync(List<BalanceContract> contracts,DateOnly before,CancellationToken ct,DateOnly? through=null)

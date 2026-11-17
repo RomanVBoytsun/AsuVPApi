@@ -1,5 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
+    <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -22,4 +24,44 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.8.1" />
   </ItemGroup>
   <ItemGroup><Content Update="appsettings.Local.json" CopyToPublishDirectory="Never" /></ItemGroup>
+  <UsingTask TaskName="IncrementApiBuildNumber" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <CounterFile ParameterType="System.String" Required="true" />
+      <BuildNumber ParameterType="System.Int64" Output="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Globalization" />
+      <Using Namespace="System.Threading" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        FileStream counter = null;
+        for (int attempt = 0; counter == null; attempt++)
+        {
+            try { counter = new FileStream(CounterFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+            catch (IOException) when (attempt < 100) { Thread.Sleep(50); }
+        }
+        using (counter)
+        using (var reader = new StreamReader(counter))
+        {
+            var value = reader.ReadToEnd();
+            BuildNumber = value.Length == 0 ? 1 : checked(long.Parse(value, CultureInfo.InvariantCulture) + 1);
+            counter.Position = 0;
+            using (var writer = new StreamWriter(counter))
+            {
+                writer.Write(BuildNumber.ToString(CultureInfo.InvariantCulture));
+                writer.Flush();
+                counter.SetLength(counter.Position);
+            }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="SetApiBuildVersion" BeforeTargets="GetAssemblyVersion" Condition="'$(DesignTimeBuild)' != 'true'">
+    <IncrementApiBuildNumber CounterFile="$(MSBuildProjectDirectory)/.build-number">
+      <Output TaskParameter="BuildNumber" PropertyName="ApiBuildNumber" />
+    </IncrementApiBuildNumber>
+    <PropertyGroup>
+      <InformationalVersion>$(Version).$(ApiBuildNumber)</InformationalVersion>
+    </PropertyGroup>
+  </Target>
 </Project>

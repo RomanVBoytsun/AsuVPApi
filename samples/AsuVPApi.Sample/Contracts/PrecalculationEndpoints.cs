@@ -8,7 +8,7 @@ namespace AsuVPApi.Sample.Contracts;
 
 public record PrecalculationQuery(int Page = 1, int PageSize = 20, string Search = "", string Sort = "newest",
     DateOnly? From = null, DateOnly? To = null, string StationFrom = "", string StationTo = "",
-    string Agreement = "", string AgreementStatus = "all");
+    string Agreement = "", string AgreementStatus = "all", Guid? CompanyId = null);
 public record PrecalculationAgreement(Guid AgreementId, string? AgreementNumber, DateTime? AgreementDate, string? AgreementName);
 public record PrecalculationRow(Guid Id, DateTime? Date, DateTime CreatedOn, string? StationFrom,
     string? StationTo, string? CountryFrom, string? CountryTo, string? CarKind, string? Freight,
@@ -44,6 +44,16 @@ public sealed class SqlPrecalculationStore(IConfiguration configuration) : IPrec
         command.CommandText = """
             SELECT p.Id INTO #Matches FROM dbo.Precalculation p
             WHERE p.IsDeleted = 0
+                AND (@CompanyId IS NULL OR EXISTS (
+                    SELECT 1 FROM dbo.Document2Document link
+                    INNER JOIN dbo.Document doc ON doc.Id=link.ParentId AND doc.IsDeleted=0
+                    INNER JOIN dbo.Agreement agr ON agr.DocumentId=doc.Id AND agr.IsDeleted=0
+                    INNER JOIN dbo.Template tem ON tem.Id=doc.TemplateId AND tem.IsDeleted=0
+                    INNER JOIN NSI.Reference ref ON ref.Id=tem.TemplateTypeId AND ref.IsDeleted=0
+                        AND ref.CodeS='AGREEMENT-TEO'
+                    WHERE link.ChildId=p.Id AND link.IsDeleted=0
+                        AND link.ParentType=N'Agreement' AND link.ChildType=N'Precalculation'
+                        AND (doc.CustomerCompanyId=@CompanyId OR doc.PerformerCompanyId=@CompanyId)))
                 AND (@From IS NULL OR p.CalcDate >= @From)
                 AND (@To IS NULL OR p.CalcDate < @To)
                 AND (@StationFrom = N'' OR p.StationFromId IN
@@ -107,6 +117,7 @@ public sealed class SqlPrecalculationStore(IConfiguration configuration) : IPrec
                 AND ref.CodeS IN ('AGREEMENT-TEO','AGREEMENT-CARRIER')
             ORDER BY link.CalculationId,doc.DocDate DESC,doc.DocNumber,doc.Id;
             """;
+        command.Parameters.Add("@CompanyId", SqlDbType.UniqueIdentifier).Value = query.CompanyId is { } companyId ? companyId : DBNull.Value;
         command.Parameters.Add("@From", SqlDbType.Date).Value = query.From is { } from ? from.ToDateTime(TimeOnly.MinValue) : DBNull.Value;
         command.Parameters.Add("@To", SqlDbType.DateTime2).Value = query.To is { } to ? to.AddDays(1).ToDateTime(TimeOnly.MinValue) : DBNull.Value;
         command.Parameters.Add("@Search", SqlDbType.NVarChar, 200).Value = query.Search;
@@ -153,14 +164,15 @@ public static class PrecalculationEndpoints
     {
         app.MapGet("/api/v1/precalculations", async (int? page, int? pageSize, string? search, string? sort,
             DateOnly? from, DateOnly? to, string? stationFrom, string? stationTo, string? agreement, string? agreementStatus,
-            HttpContext context, MemoryAccessStore access,
+            Guid? companyId, HttpContext context, MemoryAccessStore access,
             IPrecalculationStore store, ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken) =>
         {
             var userId = context.User.FindFirstValue("sub") ?? context.User.FindFirstValue(ClaimTypes.NameIdentifier);
             if (userId is null) return Results.Unauthorized();
             if (!access.For(userId)["precalculations"].View) return Results.Forbid();
+            if (companyId.HasValue && !access.For(userId)["contracts.client"].View) return Results.Forbid();
             var query = new PrecalculationQuery(page ?? 1, pageSize ?? 20, search?.Trim() ?? "", sort ?? "newest", from, to,
-                stationFrom?.Trim() ?? "", stationTo?.Trim() ?? "", agreement?.Trim() ?? "", agreementStatus ?? "all");
+                stationFrom?.Trim() ?? "", stationTo?.Trim() ?? "", agreement?.Trim() ?? "", agreementStatus ?? "all", companyId);
             if (query.Page < 1 || query.PageSize is < 1 or > 100 || query.Search.Length > 200 || query.StationFrom.Length > 200 || query.StationTo.Length > 200 || query.Agreement.Length > 200 ||
                 query.AgreementStatus is not ("all" or "with" or "without") || (query.AgreementStatus == "without" && query.Agreement.Length > 0) ||
                 query.Sort is not ("newest" or "oldest" or "amountAsc" or "amountDesc") ||
