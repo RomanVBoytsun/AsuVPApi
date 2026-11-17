@@ -21,10 +21,20 @@ public sealed class MemoryAccessStore
     private readonly object gate = new();
     private readonly HashSet<string> administrators;
     private readonly Dictionary<string, UserAccess> users;
-    public MemoryAccessStore(IEnumerable<AccessUser> initialUsers, IEnumerable<string> administratorIds)
+    public MemoryAccessStore(IEnumerable<AccessUser> initialUsers, IEnumerable<string> administratorIds,
+        Dictionary<string, string[]>? defaultPermissions = null)
     {
         administrators = administratorIds.ToHashSet(StringComparer.Ordinal);
-        users = initialUsers.ToDictionary(u => u.Id, u => new UserAccess(u, 0, Empty()), StringComparer.Ordinal);
+        var defaults = new Dictionary<string, string[]>(defaultPermissions ?? [], StringComparer.OrdinalIgnoreCase);
+        if (defaults.Values.Any(resources => resources is null || resources.Any(id => !Resources.Any(resource => resource.Id == id))))
+            throw new ArgumentException("Default permissions contain an unknown resource.", nameof(defaultPermissions));
+        users = initialUsers.ToDictionary(u => u.Id, u =>
+        {
+            var permissions = Empty();
+            if (defaults.TryGetValue(u.Username, out var resources))
+                foreach (var resource in resources) permissions[resource] = new(true, true, true);
+            return new UserAccess(u, 0, permissions);
+        }, StringComparer.Ordinal);
     }
     public static Dictionary<string, ResourcePermission> Empty() => Resources.ToDictionary(r => r.Id, _ => new ResourcePermission(false, false, false));
     public bool IsAdministrator(ClaimsPrincipal principal) => (principal.FindFirstValue("sub") ?? principal.FindFirstValue(ClaimTypes.NameIdentifier)) is { } id && administrators.Contains(id);

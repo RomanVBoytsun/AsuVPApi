@@ -23,7 +23,7 @@ public class PrecalculationSwaggerTests
         var operation = document.Paths["/api/v1/precalculations"].Operations[Microsoft.OpenApi.Models.OperationType.Get];
         Assert.Contains("precalculations", operation.Description);
         Assert.Contains("IsDeleted = 0", operation.Description);
-        Assert.Equal(10, operation.Parameters.Count);
+        Assert.Equal(11, operation.Parameters.Count);
         Assert.All(operation.Parameters, parameter => {
             Assert.False(string.IsNullOrWhiteSpace(parameter.Description));
             Assert.False(parameter.Required);
@@ -38,6 +38,8 @@ public class PrecalculationSwaggerTests
         Assert.Equal(3, inputs["agreementStatus"].Schema.Enum.Count);
         Assert.Equal(200, inputs["agreement"].Schema.MaxLength);
         Assert.Equal("date", inputs["from"].Schema.Format);
+        Assert.Equal("uuid", inputs["companyId"].Schema.Format);
+        Assert.Contains("AGREEMENT-TEO", inputs["companyId"].Description);
         Assert.Contains("precalculations", operation.Responses["403"].Description);
         Assert.Contains("SLP", operation.Responses["503"].Description);
         Assert.True(operation.Responses.ContainsKey("429"));

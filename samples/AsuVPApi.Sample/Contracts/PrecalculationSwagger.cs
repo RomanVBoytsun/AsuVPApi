@@ -78,6 +78,9 @@ public sealed class PrecalculationOperationDescriptions : IOperationFilter
                 case "agreement":
                     parameter.Description = "Поиск по наименованию или номеру родительского договора, до 200 символов после удаления пробелов по краям. По вхождению текста, символы LIKE экранируются. Нельзя совместить с agreementStatus=without.";
                     parameter.Schema.MaxLength = 200; parameter.Example = new OpenApiString("РАТ/Члб/18-ТУ-153"); break;
+                case "companyId":
+                    parameter.Description = "ID контрагента. Только запросы, связанные через Document2Document с его договорами организации перевозок (AGREEMENT-TEO), включая недействующие. Контрагент может быть любой стороной договора. Отбор до пагинации, без дубликатов. Дополнительно требуется право contracts.client.View.";
+                    parameter.Schema.Type = "string"; parameter.Schema.Format = "uuid"; break;
                 case "agreementStatus":
                     parameter.Description = "Наличие неудалённого родительского договора: all — все расчёты (по умолчанию), with — с договором, without — без договора. Учитываются те же договоры, что возвращаются в agreements. Все фильтры применяются до пагинации.";
                     parameter.Schema.Enum = new List<IOpenApiAny> { new OpenApiString("all"), new OpenApiString("with"), new OpenApiString("without") };

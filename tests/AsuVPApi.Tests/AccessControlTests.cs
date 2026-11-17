@@ -18,6 +18,48 @@ namespace AsuVPApi.Tests;
 public class AccessControlTests
 {
     private const string BalancePath="/api/v1/settlements/opening-balance?companyId=22222222-2222-2222-2222-222222222222&before=2026-11-01";
+    private static Dictionary<string, string[]> DefaultPermissions => new()
+    {
+        ["user1"] = ["counterparties", "contracts.client", "precalculations"],
+        ["user2"] = ["counterparties", "contracts.partner"]
+    };
+
+    [Fact]
+    public void ConfiguredDefaultsGrantOnlySpecifiedResourcesAndReturnAfterRestart()
+    {
+        var store = new MemoryAccessStore(Users, ["owner"], DefaultPermissions);
+        foreach (var user in Users)
+            foreach (var resource in MemoryAccessStore.Resources)
+                Assert.Equal(DefaultPermissions[user.Username].Contains(resource.Id)
+                    ? new ResourcePermission(true, true, true) : new(false, false, false), store.For(user.Id)[resource.Id]);
+        Assert.All(store.For("unknown").Values, rule => Assert.Equal(new(false, false, false), rule));
+        Assert.False(store.IsAdministrator(new ClaimsPrincipal(new ClaimsIdentity([new Claim("sub", "u1")]))));
+        Assert.Equal("ok", store.Save("u1", 0, MemoryAccessStore.Empty()));
+        Assert.False(store.For("u1")["precalculations"].View);
+        Assert.True(new MemoryAccessStore(Users, ["owner"], DefaultPermissions).For("u1")["precalculations"].Delete);
+    }
+
+    [Fact]
+    public async Task DefaultPermissionsAreEnforcedByApiForBothUsers()
+    {
+        using var factory = new Factory(DefaultPermissions);
+        using var user1 = factory.Client("u1");
+        using var user2 = factory.Client("u2");
+        foreach (var client in new[] { user1, user2 })
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/v1/counterparties")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user1.GetAsync("/api/v1/agreements?type=client")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user1.GetAsync("/api/v1/agreements?type=partner")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user1.GetAsync("/api/v1/precalculations")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user2.GetAsync("/api/v1/agreements?type=client")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await user2.GetAsync("/api/v1/agreements?type=partner")).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user2.GetAsync("/api/v1/precalculations")).StatusCode);
+    }
+
+    [Fact]
+    public void InvalidDefaultResourceFailsInsteadOfGrantingUnexpectedAccess()
+    {
+        Assert.Throws<ArgumentException>(() => new MemoryAccessStore(Users, [], new() { ["user1"] = ["unknown"] }));
+    }
     [Fact]
     public async Task BalanceGroupsCalculateOnlySelectedContractType()
     {
@@ -90,6 +132,32 @@ public class AccessControlTests
         Assert.Equal(0,factory.Opening.ReadCalls);
         var empty=await client.GetFromJsonAsync<OpeningBalanceResult>(BalancePath);
         Assert.Equal(0,empty!.ContractCount);
+    }
+    [Fact]
+    public async Task MonthlyBalancesRequireAccessAndFilterContractTypes()
+    {
+        var path="/api/v1/settlements/monthly-balances?companyId=11111111-1111-1111-1111-111111111111";
+        using var factory=new Factory();using var anonymous=factory.Client(null);
+        Assert.Equal(HttpStatusCode.Unauthorized,(await anonymous.GetAsync(path)).StatusCode);
+        using var client=factory.Client("u1");
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(path)).StatusCode);
+        var rules=MemoryAccessStore.Empty();rules["counterparties"]=new(true,false,false);rules["contracts.client"]=new(true,false,false);
+        factory.Store.Save("u1",0,rules);factory.Opening.Contracts.Add(new(Guid.NewGuid(),"AGREEMENT-CARRIER"));
+        Assert.Equal(HttpStatusCode.Forbidden,(await client.GetAsync(path)).StatusCode);
+        using var response=await client.GetAsync(path+"&type=client");
+        Assert.Equal(HttpStatusCode.OK,response.StatusCode);Assert.True(response.Headers.CacheControl?.NoStore);
+        var values=await response.Content.ReadFromJsonAsync<List<MonthlyBalancePoint>>();
+        Assert.Equal(12,values!.Count);Assert.Single(factory.Monthly.LastContracts);
+        Assert.Equal("AGREEMENT-TEO",factory.Monthly.LastContracts[0].Type);
+        factory.Opening.Contracts.Clear();
+        Assert.Equal(HttpStatusCode.NotFound,(await client.GetAsync(path+"&contractId=11111111-1111-1111-1111-111111111111")).StatusCode);
+    }
+    private sealed class FakeMonthlyBalances:IMonthlyBalanceStore
+    {
+        public List<BalanceContract> LastContracts {get;private set;}=[];
+        public Task<List<MonthlyBalancePoint>> ReadAsync(List<BalanceContract> contracts,DateOnly today,CancellationToken ct){
+            LastContracts=contracts;return Task.FromResult(MonthlyBalanceSeries.Calculate(today,[]));
+        }
     }
     private sealed class FakeOpeningBalances : IOpeningBalanceStore
     {
@@ -267,8 +335,9 @@ public class AccessControlTests
     }
     private sealed class FakeContracts : IContractStore
     {
+        public static readonly Guid Id=Guid.NewGuid();
         public Task<List<ContractRow>> ReadAsync(string type, CancellationToken cancellationToken) =>
-            Task.FromResult(new List<ContractRow> { new(Guid.NewGuid(), "123", new DateTime(2026, 11, 16), "Договор", "Заказчик",
+            Task.FromResult(new List<ContractRow> { new(Id, "123", new DateTime(2026, 11, 16), "Договор", "Заказчик",
                 "1234567890", "12345678", "Исполнитель", null, null, true, "Шаблон", type,
                 CustomerId: Guid.Parse("11111111-1111-1111-1111-111111111111"), PerformerId: Guid.Parse("22222222-2222-2222-2222-222222222222")) });
     }
@@ -376,6 +445,50 @@ public class AccessControlTests
         Assert.Equal(new(2, 10, "Груз", "amountDesc", new(2026, 11, 1), new(2026, 11, 16), "A&B", "C+D", "D&E", "with"), factory.Precalculations.LastQuery);
         Assert.True(response.Headers.Contains("Server-Timing"));
     }
+    [Fact]
+    public async Task CounterpartyPrecalculationsForwardExactCompanyAndRequireClientAccess()
+    {
+        using var factory = new Factory(); using var client = factory.Client("u1");
+        var companyId = Guid.NewGuid();
+        var permissions = MemoryAccessStore.Empty(); permissions["precalculations"] = new(true, false, false);
+        Assert.Equal("ok", factory.Store.Save("u1", 0, permissions));
+        using var denied = await client.GetAsync($"/api/v1/precalculations?companyId={companyId}");
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Null(factory.Precalculations.LastQuery);
+        permissions["contracts.client"] = new(true, false, false);
+        Assert.Equal("ok", factory.Store.Save("u1", 1, permissions));
+        using var response = await client.GetAsync($"/api/v1/precalculations?companyId={companyId}&page=2");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(companyId, factory.Precalculations.LastQuery!.CompanyId);
+        Assert.Equal(2, factory.Precalculations.LastQuery.Page);
+    }
+    [Theory]
+    [InlineData(null, "client", HttpStatusCode.Unauthorized)]
+    [InlineData("u1", "client", HttpStatusCode.Forbidden)]
+    [InlineData("owner", "unknown", HttpStatusCode.BadRequest)]
+    public async Task AgreementBalancesEnforceAccess(string? user,string type,HttpStatusCode expected)
+    {
+        using var factory=new Factory();using var client=factory.Client(user);
+        using var response=await client.GetAsync($"/api/v1/agreements/operational-balances?type={type}&ids={FakeContracts.Id}");
+        Assert.Equal(expected,response.StatusCode);
+    }
+    [Fact]
+    public async Task AgreementBalancesValidateScopeAndReturnRealStoreValues()
+    {
+        using var factory=new Factory();using var client=factory.Client("owner");
+        using var invalid=await client.GetAsync("/api/v1/agreements/operational-balances?type=client&ids=invalid");
+        Assert.Equal(HttpStatusCode.BadRequest,invalid.StatusCode);
+        using var missing=await client.GetAsync($"/api/v1/agreements/operational-balances?type=client&ids={Guid.NewGuid()}");
+        Assert.Equal(HttpStatusCode.NotFound,missing.StatusCode);
+        var values=await client.GetFromJsonAsync<List<AgreementBalance>>($"/api/v1/agreements/operational-balances?type=client&ids={FakeContracts.Id},{FakeContracts.Id}");
+        var value=Assert.Single(values!);Assert.Equal(-123.45m,value.Balance);Assert.Equal(FakeContracts.Id,value.AgreementId);
+        Assert.Equal(value.AsOf.AddDays(-1),value.DebtSince);
+    }
+    private sealed class FakeAgreementBalances:IAgreementBalanceStore
+    {
+        public Task<List<AgreementBalance>> ReadAsync(List<Guid> ids,DateOnly asOf,CancellationToken ct)=>
+            Task.FromResult(ids.Select(id=>new AgreementBalance(id,asOf,-123.45m,asOf.AddDays(-1),200m,100m)).ToList());
+    }
     private sealed class FakePrecalculations : IPrecalculationStore
     {
         public PrecalculationQuery? LastQuery { get; private set; }
@@ -385,12 +498,13 @@ public class AccessControlTests
             return Task.FromResult(new PrecalculationPage([], 0, query.Page, query.PageSize));
         }
     }
-    private sealed class Factory : WebApplicationFactory<Program>
+    private sealed class Factory(Dictionary<string, string[]>? defaultPermissions = null) : WebApplicationFactory<Program>
     {
         public FakeTransactions Transactions { get; } = new();
         public FakePrecalculations Precalculations { get; } = new();
         public FakeOpeningBalances Opening { get; } = new();
-        public MemoryAccessStore Store { get; } = new(Users, ["owner"]);
+        public FakeMonthlyBalances Monthly { get; } = new();
+        public MemoryAccessStore Store { get; } = new(Users, ["owner"], defaultPermissions);
         public HttpClient Client(string? user)
         {
             var client = CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });
@@ -408,6 +522,8 @@ public class AccessControlTests
                 services.AddSingleton<ICounterpartyStore, FakeCounterparties>();
                 services.AddSingleton<ITransactionStore>(Transactions);
                 services.AddSingleton<IOpeningBalanceStore>(Opening);
+                services.AddSingleton<IMonthlyBalanceStore>(Monthly);
+                services.AddSingleton<IAgreementBalanceStore,FakeAgreementBalances>();
                 services.AddAuthentication(o => { o.DefaultAuthenticateScheme = "AccessTest"; o.DefaultChallengeScheme = "AccessTest"; })
                     .AddScheme<AuthenticationSchemeOptions, UserHandler>("AccessTest", _ => { });
             });
