@@ -25,6 +25,234 @@ public class AccessControlTests
     };
 
     [Fact]
+    public void DefaultRateApproversAreRestoredInANewStore()
+    {
+        AccessUser[] users = [.. Users, new("u3", "User3", "user3"), new("u4", "User4", "user4")];
+        var defaults = new Dictionary<string, string> { ["user1"] = "reviewer", ["user2"] = "reviewer", ["user3"] = "approver" };
+        var store = new MemoryAccessStore(users, [], defaultApproverRoles: defaults);
+        Assert.Equal("ok", store.SaveApprovers(1, [new("u4", "approver")]));
+        var restarted = new MemoryAccessStore(users, [], defaultApproverRoles: defaults);
+        Assert.Equal(new[] { ("user1", "reviewer"), ("user2", "reviewer"), ("user3", "approver") },
+            restarted.Approvers().Select(item => (item.User.Username, item.Role)).ToArray());
+    }
+
+    [Fact]
+    public void CalculationApproversAllowMultipleReviewersAndOnlyOneApprover()
+    {
+        var store = new MemoryAccessStore([.. Users, new("u3", "User 3", "user3"), new("u4", "User 4", "user4")], []);
+        Assert.Equal("invalid", store.SaveApprovers(0, [new("unknown", "reviewer")]));
+        Assert.Equal("invalid", store.SaveApprovers(0, [new("u1", "other")]));
+        Assert.Equal("invalid", store.SaveApprovers(0, [new("u1", "reviewer"), new("u1", "approver")]));
+        Assert.Equal("invalid", store.SaveApprovers(0, [new("u3", "approver"), new("u4", "approver")]));
+        Assert.Equal("ok", store.SaveApprovers(0, [new("u1", "reviewer"), new("u2", "reviewer"), new("u3", "approver")]));
+        Assert.Equal("conflict", store.SaveApprovers(0, []));
+        Assert.Equal("ok", store.SaveApprovers(1, [new("u1", "reviewer"), new("u2", "reviewer"), new("u4", "approver")]));
+    }
+
+    [Fact]
+    public async Task RateApprovalNotifiesEveryUserListedOnTheCard()
+    {
+        using var factory = new Factory(DefaultPermissions, [.. Users, new("u3", "User3", "user3"), new("u4", "User4", "user4")]);
+        using var author = factory.Client("owner");
+        Assert.Equal("ok", factory.Store.SaveApprovers(0, [
+            new("u1", "reviewer"), new("u2", "reviewer"), new("u3", "reviewer"), new("u4", "approver")
+        ]));
+        var id = Guid.NewGuid();
+        var card = new { id, weight = "50", discountPercent = "4,0", calculationDate = "2026-11-19", calculation = new { number = 123456, baseTariff = 1000 } };
+        using var submitted = await author.PostAsJsonAsync($"/api/v1/rate-approvals/{id}", card);
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var review = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+        var recipients = review.GetProperty("participants").EnumerateArray()
+            .Select(item => item.GetProperty("user").GetProperty("id").GetString()!).ToArray();
+        Assert.Equal(new[] { "u1", "u2", "u3" }, recipients);
+        const string notices = "/api/v1/rate-approvals/notices";
+        using (var first = factory.Client(recipients[0]))
+        {
+            var notice = Assert.Single((await first.GetFromJsonAsync<JsonElement>(notices)).EnumerateArray());
+            Assert.Equal(id, notice.GetProperty("id").GetGuid());
+            Assert.False(notice.GetProperty("read").GetBoolean());
+            using var marked = await first.PostAsJsonAsync($"{notices}/{id}", new { });
+            Assert.Equal(HttpStatusCode.OK, marked.StatusCode);
+        }
+        foreach (var recipient in recipients.Skip(1))
+        {
+            using var reviewer = factory.Client(recipient);
+            var notice = Assert.Single((await reviewer.GetFromJsonAsync<JsonElement>(notices)).EnumerateArray());
+            Assert.Equal(id, notice.GetProperty("id").GetGuid());
+            Assert.False(notice.GetProperty("read").GetBoolean());
+        }
+        using var approver = factory.Client("u4");
+        Assert.Empty((await approver.GetFromJsonAsync<JsonElement>(notices)).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task RateApprovalRegisterExposesTripParametersAndPublicPricesToOtherUsers()
+    {
+        using var factory = new Factory(DefaultPermissions);
+        using var author = factory.Client("owner");
+        using var reader = factory.Client("u1");
+        using var approver = factory.Client("u2");
+        Assert.Equal("ok", factory.Store.SaveApprovers(0, [new("u2", "approver")]));
+        var id = Guid.NewGuid();
+        var route = $"/api/v1/rate-approvals/{id}";
+        const string register = "/api/v1/rate-approvals/register";
+        using var draft = await author.PostAsJsonAsync(route + "/draft", new { id, calculation = (object?)null });
+        Assert.Equal(HttpStatusCode.OK, draft.StatusCode);
+        var own = await author.GetFromJsonAsync<JsonElement>(register);
+        Assert.NotEqual(Guid.Empty, own.GetProperty("generation").GetGuid());
+        Assert.Equal(id, own.GetProperty("rows")[0].GetProperty("card").GetProperty("id").GetGuid());
+        var card = new { id, weight = "50", discountPercent = "5,0", calculationDate = "2026-11-19",
+            stationFrom = new { name = "Кавказская", code6 = "520009", internalNote = "private" },
+            directPortTransfer = true, calculation = new { number = 123456, baseTariff = 1000 } };
+        using var saved = await author.PostAsJsonAsync(route + "/draft", card);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        using var submitted = await author.PostAsJsonAsync(route, card);
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var readRegister = await reader.GetFromJsonAsync<JsonElement>(register);
+        Assert.Equal(own.GetProperty("generation").GetGuid(), readRegister.GetProperty("generation").GetGuid());
+        var before = readRegister.GetProperty("rows")[0];
+        Assert.False(before.TryGetProperty("card", out _));
+        var parameters = before.GetProperty("preview").GetProperty("parameters");
+        Assert.Equal("520009", parameters.GetProperty("stationFrom").GetProperty("code6").GetString());
+        Assert.True(parameters.GetProperty("directPortTransfer").GetBoolean());
+        Assert.False(parameters.TryGetProperty("discountPercent", out _));
+        Assert.False(parameters.GetProperty("stationFrom").TryGetProperty("internalNote", out _));
+        Assert.Equal("100000", before.GetProperty("preview").GetProperty("tariff").GetString());
+        Assert.Equal("5000000", before.GetProperty("preview").GetProperty("cost").GetString());
+        using var fullCard = await reader.GetAsync(route);
+        Assert.Equal(HttpStatusCode.NotFound, fullCard.StatusCode);
+        using var attemptedEdit = await reader.PostAsJsonAsync(route + "/draft", card);
+        Assert.Equal(HttpStatusCode.Conflict, attemptedEdit.StatusCode);
+        using var approved = await approver.PostAsJsonAsync(route + "/decision", new { action = "approve" });
+        Assert.Equal(HttpStatusCode.OK, approved.StatusCode);
+        var after = (await reader.GetFromJsonAsync<JsonElement>(register)).GetProperty("rows")[0];
+        Assert.Equal("95000", after.GetProperty("preview").GetProperty("tariff").GetString());
+        Assert.Equal("4750000", after.GetProperty("preview").GetProperty("cost").GetString());
+        using var recalculate = await author.PostAsJsonAsync(route + "/withdraw", new { });
+        Assert.Equal(HttpStatusCode.Conflict, recalculate.StatusCode);
+    }
+
+    [Fact]
+    public async Task FinalApproverReceivesCardOnlyAfterReviewersApprove()
+    {
+        using var factory = new Factory(DefaultPermissions);
+        using var author = factory.Client("owner");
+        using var reviewer = factory.Client("u1");
+        using var approver = factory.Client("u2");
+        Assert.Equal("ok", factory.Store.SaveApprovers(0, [new("u1", "reviewer"), new("u2", "approver")]));
+        var id = Guid.NewGuid();
+        var route = $"/api/v1/rate-approvals/{id}";
+        var card = new { id, weight = "50", discountPercent = "5,0", calculationDate = "2026-11-19", calculation = new { number = 123456, baseTariff = 1000 } };
+        using var submitted = await author.PostAsJsonAsync(route, card);
+        var initial = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("pending", initial.GetProperty("status").GetString());
+        Assert.Single(initial.GetProperty("participants").EnumerateArray());
+        var sentAt = initial.GetProperty("participants")[0].GetProperty("sentAt").GetDateTimeOffset();
+        Assert.False(initial.GetProperty("participants")[0].TryGetProperty("statusChangedAt", out _));
+        Assert.Empty((await approver.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices")).EnumerateArray());
+        using var premature = await approver.GetAsync(route);
+        Assert.Equal(HttpStatusCode.NotFound, premature.StatusCode);
+        using var reviewed = await reviewer.PostAsJsonAsync(route + "/decision", new { action = "approve" });
+        Assert.Equal("awaiting-approval", (await reviewed.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        Assert.Single((await approver.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices")).EnumerateArray());
+        var approverCard = await approver.GetFromJsonAsync<JsonElement>(route);
+        var reviewerRow = Assert.Single(approverCard.GetProperty("participants").EnumerateArray());
+        Assert.Equal("reviewer", reviewerRow.GetProperty("role").GetString());
+        Assert.Equal(sentAt, reviewerRow.GetProperty("sentAt").GetDateTimeOffset());
+        Assert.True(reviewerRow.GetProperty("statusChangedAt").GetDateTimeOffset() >= sentAt);
+        using var authorized = await approver.PostAsJsonAsync(route + "/decision", new { action = "approve" });
+        Assert.Equal("authorized", (await authorized.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        var reviewerNotice = (await reviewer.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices"))[0];
+        Assert.Equal("approved", reviewerNotice.GetProperty("status").GetString());
+        Assert.Equal("authorized", reviewerNotice.GetProperty("calculationStatus").GetString());
+        using var recalled = await reviewer.PostAsJsonAsync(route + "/decision", new { action = "recall" });
+        Assert.Equal("pending", (await recalled.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+        Assert.Empty((await approver.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices")).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task RateApprovalNotifiesAssignedUsersAndRestrictsDecisions()
+    {
+        using var factory = new Factory(DefaultPermissions);
+        using var author = factory.Client("owner");
+        using var unreadReviewer = factory.Client("u1");
+        using var reviewer = factory.Client("u2");
+        using var outsider = factory.Client("other");
+        Assert.Equal("ok", factory.Store.SaveApprovers(0, [new("u2", "reviewer"), new("u1", "reviewer")]));
+        var id = Guid.NewGuid();
+        var route = $"/api/v1/rate-approvals/{id}";
+        var card = new { id, weight = "50", discountPercent = "5,0", calculationDate = "2026-11-19", calculation = new { number = 123456, baseTariff = 1000 } };
+        using var submitted = await author.PostAsJsonAsync(route, card);
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var notices = await reviewer.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices");
+        Assert.Equal(id, notices[0].GetProperty("id").GetGuid());
+        using var read = await reviewer.PostAsJsonAsync($"/api/v1/rate-approvals/notices/{id}", new { });
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        using var denied = await outsider.GetAsync(route);
+        Assert.Equal(HttpStatusCode.NotFound, denied.StatusCode);
+        using var foreignDecision = await outsider.PostAsJsonAsync(route + "/decision", new { action = "approve" });
+        Assert.Equal(HttpStatusCode.Conflict, foreignDecision.StatusCode);
+        using var approved = await reviewer.PostAsJsonAsync(route + "/decision", new { action = "approve" });
+        Assert.Equal("approved", (await approved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("myStatus").GetString());
+        const string noticePath = "/api/v1/rate-approvals/notices";
+        var decisionNotice = Assert.Single((await author.GetFromJsonAsync<JsonElement>(noticePath)).EnumerateArray());
+        Assert.Equal(id, decisionNotice.GetProperty("calculationId").GetGuid());
+        Assert.Equal("approved", decisionNotice.GetProperty("status").GetString());
+        Assert.False(decisionNotice.GetProperty("read").GetBoolean());
+        using var rejectApproved = await reviewer.PostAsJsonAsync(route + "/decision", new { action = "reject" });
+        Assert.Equal(HttpStatusCode.Conflict, rejectApproved.StatusCode);
+        using var recalled = await reviewer.PostAsJsonAsync(route + "/decision", new { action = "recall" });
+        Assert.Equal("pending", (await recalled.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("myStatus").GetString());
+        var recallNotice = Assert.Single((await author.GetFromJsonAsync<JsonElement>(noticePath)).EnumerateArray());
+        Assert.Equal("pending", recallNotice.GetProperty("status").GetString());
+        using var markedDecision = await author.PostAsJsonAsync($"{noticePath}/{recallNotice.GetProperty("id").GetGuid()}", new { });
+        Assert.Equal(HttpStatusCode.OK, markedDecision.StatusCode);
+        Assert.True((await author.GetFromJsonAsync<JsonElement>(noticePath))[0].GetProperty("read").GetBoolean());
+        var reviewerNotices = await reviewer.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices");
+        Assert.True(reviewerNotices[0].GetProperty("read").GetBoolean());
+        Assert.False(reviewerNotices[0].GetProperty("cancelled").GetBoolean());
+        var unreadNotices = await unreadReviewer.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices");
+        Assert.False(unreadNotices[0].GetProperty("read").GetBoolean());
+        Assert.True(unreadNotices[0].GetProperty("cancelled").GetBoolean());
+        using var rejected = await reviewer.PostAsJsonAsync(route + "/decision", new { action = "reject" });
+        Assert.Equal("rejected", (await rejected.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("myStatus").GetString());
+    }
+
+    [Theory]
+    [InlineData("reviewer", "approver", "awaiting-approval", "authorized")]
+    [InlineData("approver", "reviewer", "pending", "authorized")]
+    [InlineData("reviewer", null, "approved", "approved")]
+    [InlineData("approver", null, "authorized", "authorized")]
+    public async Task RateApprovalCountsAuthorAutomatically(string authorRole, string? otherRole, string initialStatus, string finalStatus)
+    {
+        using var factory = new Factory(DefaultPermissions);
+        using var author = factory.Client("u1");
+        using var other = factory.Client("u2");
+        ApproverAssignment?[] assignments = otherRole is null
+            ? [new("u1", authorRole)]
+            : [new("u1", authorRole), new("u2", otherRole)];
+        Assert.Equal("ok", factory.Store.SaveApprovers(0, assignments));
+        var id = Guid.NewGuid();
+        var route = $"/api/v1/rate-approvals/{id}";
+        var card = new { id, weight = "50", discountPercent = "5,0", calculationDate = "2026-11-19", calculation = new { number = 123456, baseTariff = 1000 } };
+        using var submitted = await author.PostAsJsonAsync(route, card);
+        Assert.Equal(HttpStatusCode.OK, submitted.StatusCode);
+        var initial = await submitted.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(initialStatus, initial.GetProperty("status").GetString());
+        Assert.False(initial.TryGetProperty("myStatus", out _));
+        Assert.Equal(otherRole is null ? 0 : 1, initial.GetProperty("participants").GetArrayLength());
+        Assert.Empty((await author.GetFromJsonAsync<JsonElement>("/api/v1/rate-approvals/notices")).EnumerateArray());
+        if (otherRole is null)
+        {
+            using var recalculated = await author.PostAsJsonAsync(route + "/withdraw", new { });
+            Assert.Equal(initialStatus == "authorized" ? HttpStatusCode.Conflict : HttpStatusCode.OK, recalculated.StatusCode);
+            return;
+        }
+        using var approved = await other.PostAsJsonAsync(route + "/decision", new { action = "approve" });
+        Assert.Equal(finalStatus, (await approved.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("status").GetString());
+    }
+
+    [Fact]
     public void ConfiguredDefaultsGrantOnlySpecifiedResourcesAndReturnAfterRestart()
     {
         var store = new MemoryAccessStore(Users, ["owner"], DefaultPermissions);
@@ -498,13 +726,13 @@ public class AccessControlTests
             return Task.FromResult(new PrecalculationPage([], 0, query.Page, query.PageSize));
         }
     }
-    private sealed class Factory(Dictionary<string, string[]>? defaultPermissions = null) : WebApplicationFactory<Program>
+    private sealed class Factory(Dictionary<string, string[]>? defaultPermissions = null, AccessUser[]? knownUsers = null) : WebApplicationFactory<Program>
     {
         public FakeTransactions Transactions { get; } = new();
         public FakePrecalculations Precalculations { get; } = new();
         public FakeOpeningBalances Opening { get; } = new();
         public FakeMonthlyBalances Monthly { get; } = new();
-        public MemoryAccessStore Store { get; } = new(Users, ["owner"], defaultPermissions);
+        public MemoryAccessStore Store { get; } = new(knownUsers ?? Users, ["owner"], defaultPermissions);
         public HttpClient Client(string? user)
         {
             var client = CreateClient(new() { BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false });

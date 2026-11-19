@@ -158,10 +158,44 @@ public sealed class SqlPrecalculationStore(IConfiguration configuration) : IPrec
     }
 }
 
+public record StationLookupRow(Guid Id, string? Code6, string Name, string? RailwayShortName, string? CountryName);
+public record EtsngLookupRow(Guid Id, string Code6, string Name);
+public record GngLookupRow(Guid Id, string Code, string Name);
+public record CarKindLookupRow(Guid Id, string Code, string Name);
+
 public static class PrecalculationEndpoints
 {
     public static void MapPrecalculationEndpoints(this WebApplication app)
     {
+        app.MapGet("/api/v1/countries", ReadCountriesAsync).RequireAuthorization()
+            .WithTags("Тарифный калькулятор").WithSummary("Сокращённые наименования стран SLP")
+            .Produces<string[]>().ProducesProblem(503);
+        app.MapGet("/api/v1/stations", ReadStationsAsync).RequireAuthorization()
+            .WithTags("Тарифный калькулятор").WithSummary("Станции SLP и сокращённые наименования дорог")
+            .Produces<StationLookupRow[]>().ProducesProblem(503);
+        app.MapGet("/api/v1/etsng", ReadEtsngAsync).RequireAuthorization()
+            .WithTags("Тарифный калькулятор").WithSummary("Коды и наименования грузов ЕТСНГ из SLP")
+            .Produces<EtsngLookupRow[]>().ProducesProblem(503);
+        app.MapGet("/api/v1/gng", ReadGngAsync).RequireAuthorization()
+            .WithTags("Тарифный калькулятор").WithSummary("Коды и наименования грузов ГНГ из SLP")
+            .Produces<GngLookupRow[]>().ProducesProblem(503);
+        app.MapGet("/api/v1/car-kinds", (HttpContext context, MemoryAccessStore access, IConfiguration configuration,
+            ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken) =>
+            ReadReferenceAsync(context, access, configuration, logger, """
+                SELECT Id, Code1, Name FROM NSI.CarKind
+                WHERE IsDeleted = 0 AND Code1 = N'95' AND NULLIF(LTRIM(RTRIM(Name)), N'') IS NOT NULL
+                ORDER BY Name, Id;
+                """, reader => new CarKindLookupRow(reader.GetGuid(0), reader.GetString(1).Trim(), reader.GetString(2).Trim()), cancellationToken))
+            .RequireAuthorization().WithTags("Тарифный калькулятор").Produces<CarKindLookupRow[]>().ProducesProblem(503);
+        app.MapGet("/api/v1/shipment-types", (HttpContext context, MemoryAccessStore access, IConfiguration configuration,
+            ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken) =>
+            ReadReferenceAsync(context, access, configuration, logger, """
+                SELECT LTRIM(RTRIM(Name)) AS Name FROM NSI.vReference
+                WHERE MnemoCode = N'SendGroupType' AND IsDeleted = 0 AND NULLIF(LTRIM(RTRIM(Name)), N'') IS NOT NULL
+                GROUP BY LTRIM(RTRIM(Name))
+                ORDER BY MIN(CodeI), Name;
+                """, reader => reader.GetString(0), cancellationToken))
+            .RequireAuthorization().WithTags("Тарифный калькулятор").Produces<string[]>().ProducesProblem(503);
         app.MapGet("/api/v1/precalculations", async (int? page, int? pageSize, string? search, string? sort,
             DateOnly? from, DateOnly? to, string? stationFrom, string? stationTo, string? agreement, string? agreementStatus,
             Guid? companyId, HttpContext context, MemoryAccessStore access,
@@ -192,5 +226,168 @@ public static class PrecalculationEndpoints
             }
         }).RequireAuthorization().WithTags("Тарифный калькулятор").WithSummary("Расчёты SLP: поиск, период, сортировка и страницы")
             .Produces<PrecalculationPage>().ProducesProblem(400).ProducesProblem(401).ProducesProblem(403).ProducesProblem(503);
+    }
+
+    private static async Task<IResult> ReadCountriesAsync(HttpContext context, MemoryAccessStore access,
+        IConfiguration configuration, ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken)
+    {
+        var userId = context.User.FindFirstValue("sub") ?? context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId is null) return Results.Unauthorized();
+        if (!access.For(userId)["precalculations"].View) return Results.Forbid();
+
+        try
+        {
+            await using var connection = new SqlConnection(configuration.GetConnectionString("SLP"));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT DISTINCT LTRIM(RTRIM(ShortName)) AS ShortName
+                FROM NSI.Country
+                WHERE NULLIF(LTRIM(RTRIM(ShortName)), N'') IS NOT NULL
+                ORDER BY ShortName;
+                """;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var names = new List<string>();
+            while (await reader.ReadAsync(cancellationToken))
+                names.Add(reader.GetString(0));
+            return Results.Ok(names);
+        }
+        catch (SqlException exception)
+        {
+            logger.LogError(exception, "Could not load SLP countries");
+            return Results.Problem("Не удалось загрузить страны из базы SLP.", statusCode: 503);
+        }
+    }
+
+    private static async Task<IResult> ReadStationsAsync(HttpContext context, MemoryAccessStore access,
+        IConfiguration configuration, ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken)
+    {
+        var userId = context.User.FindFirstValue("sub") ?? context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId is null) return Results.Unauthorized();
+        if (!access.For(userId)["precalculations"].View) return Results.Forbid();
+
+        try
+        {
+            await using var connection = new SqlConnection(configuration.GetConnectionString("SLP"));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT s.Id, s.Code6, s.Name, r.ShortName, COALESCE(NULLIF(LTRIM(RTRIM(c.ShortName)), N''), NULLIF(LTRIM(RTRIM(c.Name)), N''))
+                FROM NSI.Station s
+                LEFT JOIN NSI.RailWay r ON r.Id = s.RailWayId AND r.IsDeleted = 0
+                LEFT JOIN NSI.Country c ON c.Id = s.CountryId
+                WHERE s.IsDeleted = 0 AND NULLIF(LTRIM(RTRIM(s.Name)), N'') IS NOT NULL
+                ORDER BY s.Name, s.Code6, s.Id;
+                """;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var stations = new List<StationLookupRow>();
+            while (await reader.ReadAsync(cancellationToken))
+                stations.Add(new(reader.GetGuid(0), reader.IsDBNull(1) ? null : reader.GetString(1).Trim(),
+                    reader.GetString(2).Trim(), reader.IsDBNull(3) ? null : reader.GetString(3).Trim(),
+                    reader.IsDBNull(4) ? null : reader.GetString(4)));
+            return Results.Ok(stations);
+        }
+        catch (SqlException exception)
+        {
+            logger.LogError(exception, "Could not load SLP stations");
+            return Results.Problem("Не удалось загрузить станции из базы SLP.", statusCode: 503);
+        }
+    }
+
+    private static async Task<IResult> ReadEtsngAsync(HttpContext context, MemoryAccessStore access,
+        IConfiguration configuration, ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken)
+    {
+        var userId = context.User.FindFirstValue("sub") ?? context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId is null) return Results.Unauthorized();
+        if (!access.For(userId)["precalculations"].View) return Results.Forbid();
+
+        try
+        {
+            await using var connection = new SqlConnection(configuration.GetConnectionString("SLP"));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT Id, Code6, Name
+                FROM NSI.FrETSNG
+                WHERE IsDeleted = 0
+                    AND NULLIF(LTRIM(RTRIM(Code6)), N'') IS NOT NULL
+                    AND NULLIF(LTRIM(RTRIM(Name)), N'') IS NOT NULL
+                ORDER BY Code6, Name, Id;
+                """;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var cargo = new List<EtsngLookupRow>();
+            while (await reader.ReadAsync(cancellationToken))
+                cargo.Add(new(reader.GetGuid(0), reader.GetString(1).Trim(), reader.GetString(2).Trim()));
+            return Results.Ok(cargo);
+        }
+        catch (SqlException exception)
+        {
+            logger.LogError(exception, "Could not load SLP ETSNG cargo");
+            return Results.Problem("Не удалось загрузить грузы ЕТСНГ из базы SLP.", statusCode: 503);
+        }
+    }
+
+    private static async Task<IResult> ReadGngAsync(string? etsngPrefix, HttpContext context, MemoryAccessStore access,
+        IConfiguration configuration, ILogger<SqlPrecalculationStore> logger, CancellationToken cancellationToken)
+    {
+        var userId = context.User.FindFirstValue("sub") ?? context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId is null) return Results.Unauthorized();
+        if (!access.For(userId)["precalculations"].View) return Results.Forbid();
+        if (etsngPrefix is null || etsngPrefix.Length != 3 || !etsngPrefix.All(char.IsAsciiDigit))
+            return Results.BadRequest(new { message = "Укажите первые три цифры кода ЕТСНГ." });
+
+        try
+        {
+            await using var connection = new SqlConnection(configuration.GetConnectionString("SLP"));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT Id, Code, Name
+                FROM NSI.FrGNG
+                WHERE IsDeleted = 0
+                    AND CHARINDEX(@EtsngPrefix, ETSNG) > 0
+                    AND NULLIF(LTRIM(RTRIM(Code)), N'') IS NOT NULL
+                    AND NULLIF(LTRIM(RTRIM(Name)), N'') IS NOT NULL
+                ORDER BY Code, Name, Id;
+                """;
+            command.Parameters.Add("@EtsngPrefix", System.Data.SqlDbType.NVarChar, 3).Value = etsngPrefix;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var cargo = new List<GngLookupRow>();
+            while (await reader.ReadAsync(cancellationToken))
+                cargo.Add(new(reader.GetGuid(0), reader.GetString(1).Trim(), reader.GetString(2).Trim()));
+            return Results.Ok(cargo);
+        }
+        catch (SqlException exception)
+        {
+            logger.LogError(exception, "Could not load SLP GNG cargo");
+            return Results.Problem("Не удалось загрузить грузы ГНГ из базы SLP.", statusCode: 503);
+        }
+    }
+
+    private static async Task<IResult> ReadReferenceAsync<T>(HttpContext context, MemoryAccessStore access,
+        IConfiguration configuration, ILogger<SqlPrecalculationStore> logger, string sql,
+        Func<SqlDataReader, T> readRow, CancellationToken cancellationToken)
+    {
+        var userId = context.User.FindFirstValue("sub") ?? context.User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (userId is null) return Results.Unauthorized();
+        if (!access.For(userId)["precalculations"].View) return Results.Forbid();
+
+        try
+        {
+            await using var connection = new SqlConnection(configuration.GetConnectionString("SLP"));
+            await connection.OpenAsync(cancellationToken);
+            await using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            var rows = new List<T>();
+            while (await reader.ReadAsync(cancellationToken))
+                rows.Add(readRow(reader));
+            return Results.Ok(rows);
+        }
+        catch (SqlException exception)
+        {
+            logger.LogError(exception, "Could not load SLP reference for {Path}", context.Request.Path);
+            return Results.Problem("Не удалось загрузить справочник из базы SLP.", statusCode: 503);
+        }
     }
 }

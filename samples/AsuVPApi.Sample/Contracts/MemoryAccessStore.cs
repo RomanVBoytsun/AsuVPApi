@@ -9,6 +9,7 @@ public record ResourcePermission(bool View, bool Edit, bool Delete)
 }
 public record AccessResource(string Id, string Name, string Group);
 public record UserAccess(AccessUser User, long Version, Dictionary<string, ResourcePermission> Permissions);
+public record CalculationApprover(AccessUser User, string Role);
 
 public sealed class MemoryAccessStore
 {
@@ -19,10 +20,17 @@ public sealed class MemoryAccessStore
         new("precalculations", "Тарифный калькулятор", "Заказы")
     ];
     private readonly object gate = new();
+    private readonly Dictionary<string, CalculationApprover> approvers = new(StringComparer.Ordinal);
+    private long approverVersion;
+    public CalculationApprover[] Approvers()
+    {
+        lock (gate) return approvers.Values.ToArray();
+    }
     private readonly HashSet<string> administrators;
     private readonly Dictionary<string, UserAccess> users;
     public MemoryAccessStore(IEnumerable<AccessUser> initialUsers, IEnumerable<string> administratorIds,
-        Dictionary<string, string[]>? defaultPermissions = null)
+        Dictionary<string, string[]>? defaultPermissions = null,
+        IReadOnlyDictionary<string, string>? defaultApproverRoles = null)
     {
         administrators = administratorIds.ToHashSet(StringComparer.Ordinal);
         var defaults = new Dictionary<string, string[]>(defaultPermissions ?? [], StringComparer.OrdinalIgnoreCase);
@@ -35,12 +43,45 @@ public sealed class MemoryAccessStore
                 foreach (var resource in resources) permissions[resource] = new(true, true, true);
             return new UserAccess(u, 0, permissions);
         }, StringComparer.Ordinal);
+        if (defaultApproverRoles is not null)
+        {
+            var assignments = users.Values.Select(entry => entry.User)
+                .Where(user => defaultApproverRoles.ContainsKey(user.Username))
+                .Select(user => new ApproverAssignment(user.Id, defaultApproverRoles[user.Username])).ToArray();
+            if (SaveApprovers(0, assignments) != "ok")
+                throw new ArgumentException("Invalid default calculation approvers.", nameof(defaultApproverRoles));
+        }
     }
     public static Dictionary<string, ResourcePermission> Empty() => Resources.ToDictionary(r => r.Id, _ => new ResourcePermission(false, false, false));
     public bool IsAdministrator(ClaimsPrincipal principal) => (principal.FindFirstValue("sub") ?? principal.FindFirstValue(ClaimTypes.NameIdentifier)) is { } id && administrators.Contains(id);
     public UserAccess[] List()
     {
         lock (gate) return users.Values.Select(Clone).ToArray();
+    }
+    public object ListApprovers()
+    {
+        lock (gate) return new { users = users.Values.Select(entry => entry.User).ToArray(), approvers = approvers.Values.ToArray(), version = approverVersion };
+    }
+    public string SaveApprovers(long version, IReadOnlyList<ApproverAssignment?>? assignments)
+    {
+        lock (gate)
+        {
+            if (version != approverVersion) return "conflict";
+            if (assignments is null) return "invalid";
+            var next = new Dictionary<string, CalculationApprover>(StringComparer.Ordinal);
+            foreach (var assignment in assignments)
+            {
+                if (assignment is not { UserId: string userId, Role: "reviewer" or "approver" } ||
+                    !users.TryGetValue(userId, out var entry) ||
+                    !next.TryAdd(userId, new(entry.User, assignment.Role)))
+                    return "invalid";
+            }
+            if (next.Values.Count(item => item.Role == "approver") > 1) return "invalid";
+            approvers.Clear();
+            foreach (var item in next) approvers.Add(item.Key, item.Value);
+            approverVersion++;
+            return "ok";
+        }
     }
     private static UserAccess Clone(UserAccess value) => value with { Permissions = new(value.Permissions) };
     public Dictionary<string, ResourcePermission> For(string userId)
