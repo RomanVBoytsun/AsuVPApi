@@ -3,6 +3,8 @@ using System.Security.Claims;
 
 namespace AsuVPApi.Sample.Contracts;
 
+public record ApproverAssignment(string? UserId, string? Role);
+
 public static class AccessEndpoints
 {
     public static void MapAccessEndpoints(this WebApplication app)
@@ -14,6 +16,14 @@ public static class AccessEndpoints
             return Results.Ok(new { isAdministrator = store.IsAdministrator(context.User), permissions = store.For(userId) });
         }).RequireAuthorization();
         var group = app.MapGroup("/api/v1/admin/access").RequireAuthorization("AccessAdministration");
+        group.MapGet("/approvers", (MemoryAccessStore store) => Results.Ok(store.ListApprovers()));
+        group.MapPost("/approvers", (SaveApprover request, MemoryAccessStore store) =>
+            store.SaveApprovers(request.Version, request.Assignments) switch
+            {
+                "ok" => Results.Ok(store.ListApprovers()),
+                "conflict" => Results.Conflict(),
+                _ => Results.BadRequest()
+            });
         group.MapGet("/", (MemoryAccessStore store) => Results.Ok(new
         { users = store.List(), resources = MemoryAccessStore.Resources, storage = "memory" }));
         group.MapPost("/{userId}", (string userId, SaveAccess request, MemoryAccessStore store) =>
@@ -31,4 +41,5 @@ public static class AccessEndpoints
         });
     }
     public record SaveAccess(long Version, Dictionary<string, ResourcePermission>? Permissions);
+    public record SaveApprover(long Version, ApproverAssignment?[]? Assignments);
 }

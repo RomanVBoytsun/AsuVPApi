@@ -34,7 +34,13 @@ builder.Services.AddScoped<IMonthlyBalanceStore, SqlMonthlyBalanceStore>();
 builder.Services.AddSingleton(_ => new MemoryAccessStore(
     builder.Configuration.GetSection("AccessControl:Users").Get<AccessUser[]>() ?? [],
     builder.Configuration.GetSection("AccessControl:AdministratorUserIds").Get<string[]>() ?? [],
-    builder.Configuration.GetSection("AccessControl:DefaultPermissions").Get<Dictionary<string, string[]>>()));
+    builder.Configuration.GetSection("AccessControl:DefaultPermissions").Get<Dictionary<string, string[]>>(),
+    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["user1"] = "reviewer",
+        ["user2"] = "reviewer",
+        ["user3"] = "approver"
+    }));
 
 builder.Services.ConfigureHttpJsonOptions(o =>
 {
@@ -146,6 +152,7 @@ builder.Services.AddAsuVPApi<DefaultApiClient>(opts =>
     opts.Keycloak = builder.Configuration.GetSection("Asu:Upper:Keycloak").Get<KeycloakOptions>()!;
 });
 
+builder.Services.AddSingleton<RateApprovals>();
 var app = builder.Build();
 
 app.UseExceptionHandler();
@@ -164,6 +171,7 @@ app.Use(async (context, next) => {
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapAccessEndpoints();
+app.MapRateApprovalEndpoints();
 app.MapContractEndpoints();
 app.MapPrecalculationEndpoints();
 app.MapCounterpartyEndpoints();

@@ -36,9 +36,17 @@ USE SLP;
 GRANT SELECT ON OBJECT::dbo.Precalculation TO [IIS APPPOOL\AsuVPApi];
 GRANT SELECT ON OBJECT::dbo.Document2Document TO [IIS APPPOOL\AsuVPApi];
 GRANT SELECT ON OBJECT::NSI.Station TO [IIS APPPOOL\AsuVPApi];
+GRANT SELECT ON OBJECT::NSI.RailWay TO [IIS APPPOOL\AsuVPApi];
+GRANT SELECT ON OBJECT::NSI.FrETSNG TO [IIS APPPOOL\AsuVPApi];
+GRANT SELECT ON OBJECT::NSI.FrGNG TO [IIS APPPOOL\AsuVPApi];
+GRANT SELECT ON OBJECT::NSI.vReference TO [IIS APPPOOL\AsuVPApi];
 GRANT SELECT ON OBJECT::NSI.CarKind TO [IIS APPPOOL\AsuVPApi];
 GRANT SELECT ON OBJECT::NSI.FrCustom TO [IIS APPPOOL\AsuVPApi];
 ```
 
 Приложение обращается к API через авторизованный `/bff/precalculations`; браузеру не передаются SQL-реквизиты или токен API.
+Лукап станций обращается через `/bff/stations` к `/api/v1/stations` с правом просмотра расчётов.
+Лукап грузов ЕТСНГ обращается через `/bff/etsng` к `/api/v1/etsng` с тем же правом.
+Лукап грузов ГНГ обращается через `/bff/gng` к `/api/v1/gng` с тем же правом и передаёт `etsngPrefix` (первые три цифры кода ЕТСНГ).
+Лукапы рода подвижного состава и вида отправки используют `/bff/car-kinds` и `/bff/shipment-types`. API выбирает `NSI.CarKind.Code1 = '95'` и записи `SendGroupType` из `NSI.vReference`.
 Проверка SQL-доступа включена в `SLP_DB` health check. Схема и бизнес-данные не изменяются.
