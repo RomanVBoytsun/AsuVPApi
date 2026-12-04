@@ -2,6 +2,11 @@
 param()
 
 $ErrorActionPreference = 'Stop'
+$iisServer = 'S00-VM-PreProd'
+if ([Environment]::MachineName -ne $iisServer) {
+    throw "DEV-Work-IIS deployment must run on $iisServer. Current computer: $([Environment]::MachineName)."
+}
+
 Set-Location -LiteralPath $PSScriptRoot
 
 $site = 'AsuVPApi'
