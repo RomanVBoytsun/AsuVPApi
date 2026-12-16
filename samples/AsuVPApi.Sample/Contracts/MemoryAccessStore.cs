@@ -41,7 +41,16 @@ public sealed class MemoryAccessStore
             var permissions = Empty();
             if (defaults.TryGetValue(u.Username, out var resources))
                 foreach (var resource in resources) permissions[resource] = new(true, true, true);
-            return new UserAccess(u, 0, permissions);
+            // Correct the legacy display names stored in existing IIS settings.
+            var user = (u.Username, u.Name) switch
+            {
+                ("user1", "РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ 1") => u with { Name = "Пользователь 1" },
+                ("user2", "РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ 2") => u with { Name = "Пользователь 2" },
+                ("user3", "User3") => u with { Name = "Пользователь 3" },
+                ("user4", "User4") => u with { Name = "Пользователь 4" },
+                _ => u
+            };
+            return new UserAccess(user, 0, permissions);
         }, StringComparer.Ordinal);
         if (defaultApproverRoles is not null)
         {

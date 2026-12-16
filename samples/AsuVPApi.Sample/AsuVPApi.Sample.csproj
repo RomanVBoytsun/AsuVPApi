@@ -24,6 +24,9 @@
     <PackageReference Include="Swashbuckle.AspNetCore" Version="6.8.1" />
   </ItemGroup>
   <ItemGroup><Content Update="appsettings.Local.json" CopyToPublishDirectory="Never" /></ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../../docs/api-journal.sql" LogicalName="Migrations.ApiJournal.sql" />
+  </ItemGroup>
   <UsingTask TaskName="IncrementApiBuildNumber" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <CounterFile ParameterType="System.String" Required="true" />

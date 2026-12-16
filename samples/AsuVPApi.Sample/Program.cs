@@ -14,6 +14,7 @@ using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using Microsoft.OpenApi.Models;
 using System.Reflection;
+using System.Diagnostics;
 using Npgsql;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
@@ -22,8 +23,19 @@ using System.Text.Json.Serialization;
 using System.Text.Unicode;
 using System.Threading.RateLimiting;
 
-var builder = WebApplication.CreateBuilder(args);
+var startupBeganAt = DateTimeOffset.UtcNow;
+var startupTimer = Stopwatch.StartNew();
+const string migrateDatabase = "--migrate-database";
+var builder = WebApplication.CreateBuilder(args.Where(argument => argument != migrateDatabase).ToArray());
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false).AddEnvironmentVariables();
+if (args.Contains(migrateDatabase, StringComparer.Ordinal))
+{
+    var connectionString = builder.Configuration.GetConnectionString("PostgresMigration")
+        ?? builder.Configuration.GetConnectionString("Postgres")
+        ?? throw new InvalidOperationException("A PostgreSQL migration connection is required.");
+    await ApiDatabaseMigration.ApplyAsync(connectionString);
+    return;
+}
 builder.Services.AddScoped<IContractStore, SqlContractStore>();
 builder.Services.AddScoped<IPrecalculationStore, SqlPrecalculationStore>();
 builder.Services.AddScoped<ICounterpartyStore, SqlCounterpartyStore>();
@@ -153,8 +165,36 @@ builder.Services.AddAsuVPApi<DefaultApiClient>(opts =>
 });
 
 builder.Services.AddSingleton<RateApprovals>();
+builder.Services.AddSingleton<ApiJournal>();
 var app = builder.Build();
 
+var journal = app.Services.GetRequiredService<ApiJournal>();
+app.Use(async (context, next) =>
+{
+    var startedAt = DateTimeOffset.UtcNow;
+    var stopwatch = Stopwatch.StartNew();
+    var route = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText;
+    int? statusCode = null;
+    try
+    {
+        await next(context);
+        if (context.Response.StatusCode is >= 500 and <= 599)
+            statusCode = context.Response.StatusCode;
+    }
+    catch (Exception) when (!context.RequestAborted.IsCancellationRequested)
+    {
+        statusCode = 500;
+        throw;
+    }
+    finally
+    {
+        if (statusCode.HasValue)
+        {
+            var requestId = Activity.Current?.TraceId.ToString() ?? context.TraceIdentifier;
+            await journal.WriteAsync(startedAt, stopwatch.ElapsedMilliseconds, context.Request.Method, route, statusCode, requestId);
+        }
+    }
+});
 app.UseExceptionHandler();
 app.UseRateLimiter();
 if (app.Configuration.GetValue<bool>("Swagger:Enabled") && app.Environment.IsDevelopment())
@@ -294,6 +334,14 @@ app.MapGet("/api/v1/system-check", () => Results.Ok(new { Message = "Систе�
 
 static bool SameReading(TelemetryRecord a, TelemetryRecord b) => Program.SameReading(a, b);
 
+app.Lifetime.ApplicationStarted.Register(() =>
+{
+    var durationMs = startupTimer.ElapsedMilliseconds;
+    app.Logger.LogInformation(new EventId(7100, "ApiStartupCompleted"),
+        "AsuVPApi startup: {Method};{StartedAt};{DurationMs}",
+        "WebApplication.Run", startupBeganAt.ToString("O"), durationMs);
+    _ = journal.WriteAsync(startupBeganAt, durationMs, "WebApplication.Run");
+});
 app.Run();
 
 public partial class Program

@@ -30,6 +30,7 @@ if (!$physical -or ([Environment]::ExpandEnvironmentVariables($physical).TrimEnd
 }
 
 Invoke-Checked 'dotnet.exe' @('publish', 'samples/AsuVPApi.Sample/AsuVPApi.Sample.csproj', '-c', 'Release', '-o', $release)
+Invoke-Checked 'dotnet.exe' @((Join-Path $release 'AsuVPApi.Sample.dll'), '--migrate-database', '--contentRoot', $target)
 
 $privatePaths = @('web.config', 'App_Data', 'logs', 'app_offline.htm')
 $backup = Join-Path (Join-Path $env:SystemDrive 'inetpub/history') "$site-$([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff'))"

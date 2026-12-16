@@ -1,5 +1,14 @@
 # AsuVPApi — изменения для более безопасного интеграционного обмена
 
+## Журналы API в PostgreSQL
+
+Скрипты публикации API в IIS запускают миграции EF Core из новой сборки перед заменой файлов. Они сверяют историю миграций, применяют ожидающие миграции и проверяют обязательные столбцы и индекс журнала. При ошибке публикация останавливается.
+Миграция `AddApiJournal` использует версионный SQL из `docs/api-journal.sql`, включая базы, где журнал уже был создан вручную.
+Для отдельной роли миграций задайте `ConnectionStrings:PostgresMigration` для той же базы. При отсутствии этого параметра используется `ConnectionStrings:Postgres`.
+Роли API нужны `USAGE` на схему `api_journal` и `INSERT` на `api_journal.events`.
+Роли веб-приложения нужны `USAGE` на эту схему и `SELECT` на таблицу.
+Роль API записывает успешные запуски и завершившиеся ошибкой запросы. Ошибки до запуска приложения смотрите в журнале среды запуска.
+
 ## Изменения
 
 - В типизированном клиенте **автоматические повторы отключены для POST/PUT/PATCH/DELETE**; безопасные методы продолжают использовать resilience policy. Код, вызывающий `SendAsync`, должен сам управлять повторами и идемпотентностью.
@@ -30,7 +39,7 @@ ConnectionStrings__Postgres=Host=<db>;Database=<db>;Username=<user>;Password=<se
 
 Назначьте разрешенным сервисным учетным записям роли `asu_telemetry_writer` и/или `asu_system_client`; добавьте их в claim `realm_access.roles`. Убедитесь, что у JWT верны `issuer` и `audience`. В кластере все реплики должны использовать общую PostgreSQL.
 
-Примените миграции EF Core (`dotnet ef database update --project samples/AsuVPApi.Sample`), сделайте резервную копию БД перед применением миграции на продуктиве.
+Перед применением миграций на продуктиве сделайте резервную копию БД. Для контейнерного развёртывания выполните `dotnet AsuVPApi.Sample.dll --migrate-database` отдельным шагом перед запуском реплик. Обычный запуск API схему не меняет.
 
 ## Пример передачи телеметрии
 
@@ -55,6 +64,6 @@ ConnectionStrings__Postgres=Host=<db>;Database=<db>;Username=<user>;Password=<se
 
 Сайт `AsuVPApi` использует HTTPS на `https://localhost:8443`. Локальная PostgreSQL для API размещена в отдельном контейнере `postgres-asuvp` (образ `postgres:18.7`) на `127.0.0.1:5601`, база `asuvpapi`, постоянный том `postgres-asuvp-api-18-data`, подключённый к `/var/lib/postgresql`. Контейнер имеет политику перезапуска `unless-stopped`. Контейнер `keycloak-postgres` принадлежит Keycloak и для телеметрии не используется.
 
-Если Docker был остановлен, запустите Docker и проверьте `docker start postgres-asuvp`. Настройки подключения находятся в конфигурации IIS, секреты не копируются в репозиторий. Для новой пустой БД задайте `ConnectionStrings__Postgres` в окружении и выполните `dotnet ef database update --project samples/AsuVPApi.Sample`.
+Если Docker был остановлен, запустите Docker и проверьте `docker start postgres-asuvp`. Настройки подключения находятся в конфигурации IIS, секреты не копируются в репозиторий. Для новой пустой БД укажите подключение и выполните миграции штатным шагом публикации.
 
 `GET /health/ready` возвращает JSON с полями `status` и `checks` (`Postgres_DB`, `Keycloak_Availability`), без исключений и секретов. При отказе зависимости ответ остаётся `503`, при исправных зависимостях — `200`. `GET /health/live` не зависит от БД и Keycloak.
