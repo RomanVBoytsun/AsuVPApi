@@ -46,6 +46,8 @@ public sealed class MemoryAccessStore
             {
                 ("user1", "РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ 1") => u with { Name = "Пользователь 1" },
                 ("user2", "РџРѕР»СЊР·РѕРІР°С‚РµР»СЊ 2") => u with { Name = "Пользователь 2" },
+                ("user3", "User3") => u with { Name = "Пользователь 3" },
+                ("user4", "User4") => u with { Name = "Пользователь 4" },
                 _ => u
             };
             return new UserAccess(user, 0, permissions);
